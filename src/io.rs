@@ -1465,12 +1465,20 @@ pub fn load_gltf(path: &str) -> LoadedModel {
             None => uvs.extend(std::iter::repeat_n((0.0, 0.0), src_len)),
         }
 
+        // Every consumer (ray picks, the paint BVH, UV remake) indexes
+        // `positions[i]` unchecked, so an index past this primitive's vertices
+        // must be rejected here rather than panic on the first hover.
+        let n = u32::try_from(src_len).map_err(|_| ())?;
+        let end = base.checked_add(n).ok_or(())?;
         match reader.read_indices() {
-            Some(ind) => indices.extend(ind.into_u32().map(|i| i + base)),
-            None => {
-                let n = reader.read_positions().map(|it| it.len()).unwrap_or(0);
-                indices.extend(base..base + n as u32)
+            Some(ind) => {
+                let ind: Vec<u32> = ind.into_u32().collect();
+                if ind.iter().any(|&i| i >= n) {
+                    return Err(());
+                }
+                indices.extend(ind.into_iter().map(|i| i + base));
             }
+            None => indices.extend(base..end),
         }
         Ok(())
     };
@@ -1885,6 +1893,10 @@ mod tests {
     const TRIANGE_B64: &str = "AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAABAAIA";
 
     fn write_temp_gltf() -> std::path::PathBuf {
+        write_temp_gltf_with("pixforge_test", TRIANGE_B64)
+    }
+
+    fn write_temp_gltf_with(name: &str, b64: &str) -> std::path::PathBuf {
         let json = format!(
             r#"{{
   "asset": {{"version": "2.0"}},
@@ -1906,10 +1918,10 @@ mod tests {
     {{"bufferView": 3, "componentType": 5123, "count": 3, "type": "SCALAR"}}
   ]
 }}"#,
-            B64 = TRIANGE_B64
+            B64 = b64
         );
 
-        let path = std::env::temp_dir().join(format!("pixforge_test_{}.gltf", std::process::id()));
+        let path = std::env::temp_dir().join(format!("{name}_{}.gltf", std::process::id()));
         let mut f = File::create(&path).unwrap();
         f.write_all(json.as_bytes()).unwrap();
         path
@@ -1930,6 +1942,17 @@ mod tests {
             LoadedModel::Invalid => panic!("expected a valid mesh"),
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn rejects_out_of_range_index() {
+        // Same triangle, but the last u16 index is 99 against 3 vertices.
+        // Accepting it would panic in the first ray pick over the mesh.
+        let b64 = TRIANGE_B64.replace("AAABAAIA", "AAABAGMA");
+        let path = write_temp_gltf_with("pixforge_bad_index", &b64);
+        let loaded = load_gltf(path.to_str().unwrap());
+        let _ = std::fs::remove_file(&path);
+        assert!(matches!(loaded, LoadedModel::Invalid));
     }
 
     #[test]

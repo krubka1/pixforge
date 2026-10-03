@@ -1982,7 +1982,7 @@ pub fn uv_island_mask(mesh: &MeshData, seed_uv: (f32, f32)) -> Option<IslandMask
     let want = *comps.get(seed)?;
     let texels = tw as usize * th as usize;
     let mut mask = IslandMask {
-        bits: vec![0u64; (texels + 63) / 64],
+        bits: vec![0u64; texels.div_ceil(64)],
         w: tw,
         h: th,
     };
@@ -2464,7 +2464,8 @@ pub fn fill_region(mesh: &mut MeshData, hit: &Hit, color: [u8; 4], opacity: f32,
         // sorted pair. The direction matters: it is what lets the two sides be
         // sampled at the same point on the welded edge rather than at mirrored
         // positions (see the `g` flip below).
-        let mut edge_sides: std::collections::HashMap<(u32, u32), Vec<(usize, usize, bool)>> =
+        type Side = (usize, usize, bool);
+        let mut edge_sides: std::collections::HashMap<(u32, u32), Vec<Side>> =
             std::collections::HashMap::new();
         for (tri, t) in mesh.indices.chunks_exact(3).enumerate() {
             if comps[tri] != seed_comp {
@@ -2509,7 +2510,7 @@ pub fn fill_region(mesh: &mut MeshData, hit: &Hit, color: [u8; 4], opacity: f32,
                     }
                     let p = uv_from_texel(key.0, key.1, tw, th);
                     let d = (p.0 - u.x) * (p.0 - u.x) + (p.1 - u.y) * (p.1 - u.y);
-                    if best.map_or(true, |(_, bd)| d < bd) {
+                    if best.is_none_or(|(_, bd)| d < bd) {
                         best = Some((key, d));
                     }
                 }

@@ -99,12 +99,19 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn compress(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+fn compress(width: u32, height: u32, rgba: &[u8]) -> io::Result<Vec<u8>> {
     use image::ImageEncoder;
     let mut buf = Vec::new();
     let enc = image::codecs::png::PngEncoder::new(&mut buf);
-    let _ = enc.write_image(rgba, width, height, image::ExtendedColorType::Rgba8);
-    buf
+    enc.write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    Ok(buf)
+}
+
+/// A length as the format's u32, failing instead of silently wrapping.
+fn len_u32(n: usize) -> io::Result<u32> {
+    u32::try_from(n)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "too large for project format"))
 }
 
 fn decompress(data: &[u8]) -> io::Result<Vec<u8>> {
@@ -118,31 +125,31 @@ pub fn save_project(path: &str, mesh: &MeshData) -> io::Result<()> {
     let mut w = Writer::new();
     w.bytes(MAGIC);
     w.u32(VERSION);
-    w.u32(mesh.positions.len() as u32);
+    w.u32(len_u32(mesh.positions.len())?);
     for v in &mesh.positions {
         w.f32(v.x);
         w.f32(v.y);
         w.f32(v.z);
     }
-    w.u32(mesh.normals.len() as u32);
+    w.u32(len_u32(mesh.normals.len())?);
     for v in &mesh.normals {
         w.f32(v.x);
         w.f32(v.y);
         w.f32(v.z);
     }
-    w.u32(mesh.uvs.len() as u32);
+    w.u32(len_u32(mesh.uvs.len())?);
     for (u, v) in &mesh.uvs {
         w.f32(*u);
         w.f32(*v);
     }
-    w.u32(mesh.indices.len() as u32);
+    w.u32(len_u32(mesh.indices.len())?);
     for i in &mesh.indices {
         w.u32(*i);
     }
-    w.u32(mesh.active_layer as u32);
-    w.u32(mesh.layers.len() as u32);
+    w.u32(len_u32(mesh.active_layer)?);
+    w.u32(len_u32(mesh.layers.len())?);
     for layer in &mesh.layers {
-        w.u32(layer.name.len() as u32);
+        w.u32(len_u32(layer.name.len())?);
         w.bytes(layer.name.as_bytes());
         w.bytes(&[layer.visible as u8]);
         w.f32(layer.opacity);
@@ -152,8 +159,8 @@ pub fn save_project(path: &str, mesh: &MeshData) -> io::Result<()> {
             layer.texture.width,
             layer.texture.height,
             &layer.texture.rgba,
-        );
-        w.u32(compressed.len() as u32);
+        )?;
+        w.u32(len_u32(compressed.len())?);
         w.bytes(&compressed);
         w.bytes(&[layer.blend.to_byte()]);
         w.f32(layer.roughness);
@@ -171,9 +178,18 @@ pub fn save_project(path: &str, mesh: &MeshData) -> io::Result<()> {
         w.f32(layer.emissive_color[2]);
     }
 
-    let mut file = std::fs::File::create(path)?;
-    file.write_all(&w.buf)?;
-    file.sync_all()?;
+    // Write beside the target and rename over it, so a crash or full disk
+    // mid-save leaves the previous project intact instead of a truncated one.
+    let tmp = format!("{path}.tmp");
+    let written = (|| {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(&w.buf)?;
+        file.sync_all()
+    })();
+    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     Ok(())
 }
 
@@ -251,6 +267,14 @@ pub fn load_project(path: &str) -> io::Result<MeshData> {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "non-triangle index count",
+        ));
+    }
+    // Picking, painting and UV remake index `positions[i]` unchecked, so an
+    // out-of-range index would panic (and abort, in release) on first hover.
+    if indices.iter().any(|&i| i as usize >= n_pos) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "index out of range",
         ));
     }
 
@@ -535,8 +559,12 @@ mod tests {
         for v in [0.0f32, 0.0] {
             b.extend_from_slice(&v.to_le_bytes());
         }
-        b.extend_from_slice(&1u32.to_le_bytes()); // 1 index
-        b.extend_from_slice(&0u32.to_le_bytes());
+        // One whole triangle, so the file gets past the index checks and the
+        // rejection really comes from the atlas size comparison.
+        b.extend_from_slice(&3u32.to_le_bytes()); // 3 indices
+        for _ in 0..3 {
+            b.extend_from_slice(&0u32.to_le_bytes());
+        }
         b.extend_from_slice(&0u32.to_le_bytes()); // active layer
         b.extend_from_slice(&1u32.to_le_bytes()); // layer count
         b.extend_from_slice(&4u32.to_le_bytes()); // name len
@@ -545,12 +573,59 @@ mod tests {
         b.extend_from_slice(&1.0f32.to_le_bytes()); // opacity
         b.extend_from_slice(&65535u32.to_le_bytes()); // width
         b.extend_from_slice(&65535u32.to_le_bytes()); // height
-        let tiny = compress(2, 2, &[0, 0, 0, 255].repeat(4));
+        let tiny = compress(2, 2, &[0, 0, 0, 255].repeat(4)).unwrap();
         b.extend_from_slice(&(tiny.len() as u32).to_le_bytes());
         b.extend_from_slice(&tiny); // a real 2x2 PNGS
         let p2 = tmp("pixforge_atlas_overflow");
         std::fs::write(&p2, &b).expect("write");
-        assert!(load_project(&p2).is_err());
+        let Err(err) = load_project(&p2) else {
+            panic!("overflowing atlas must fail");
+        };
+        assert_eq!(err.to_string(), "layer atlas size mismatch");
         let _ = std::fs::remove_file(&p2);
+    }
+
+    #[test]
+    fn rejects_out_of_range_index() {
+        // A valid project whose triangle points past the vertex arrays must
+        // fail to load: picking would otherwise index `positions` out of
+        // bounds and abort the app on the first hover.
+        let mut b = Vec::new();
+        b.extend_from_slice(MAGIC);
+        b.extend_from_slice(&VERSION.to_le_bytes());
+        for stride in [3, 3, 2] {
+            b.extend_from_slice(&3u32.to_le_bytes()); // positions / normals / uvs
+            for _ in 0..3 * stride {
+                b.extend_from_slice(&0.0f32.to_le_bytes());
+            }
+        }
+        b.extend_from_slice(&3u32.to_le_bytes());
+        for i in [0u32, 1, 99] {
+            b.extend_from_slice(&i.to_le_bytes());
+        }
+        b.extend_from_slice(&0u32.to_le_bytes()); // active layer
+        b.extend_from_slice(&0u32.to_le_bytes()); // no layers
+        let path = std::env::temp_dir().join(format!(
+            "pixforge_bad_index_{}.pixforge",
+            std::process::id()
+        ));
+        std::fs::write(&path, &b).expect("write");
+        let Err(err) = load_project(&path.to_string_lossy()) else {
+            panic!("out-of-range index must fail");
+        };
+        assert_eq!(err.to_string(), "index out of range");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn save_replaces_existing_file_and_leaves_no_temp() {
+        let path =
+            std::env::temp_dir().join(format!("pixforge_atomic_{}.pixforge", std::process::id()));
+        let ps = path.to_string_lossy().to_string();
+        std::fs::write(&path, b"old contents").expect("write");
+        save_project(&ps, &sample_mesh()).expect("save");
+        assert!(load_project(&ps).is_ok());
+        assert!(!std::path::Path::new(&format!("{ps}.tmp")).exists());
+        let _ = std::fs::remove_file(&path);
     }
 }
