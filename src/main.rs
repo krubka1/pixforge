@@ -1,14 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod app;
-mod brush;
-mod brushes;
-mod io;
-mod paint;
-mod palette;
-mod project;
-mod render;
-
 use eframe::egui;
 
 fn main() -> eframe::Result {
@@ -24,7 +15,7 @@ fn main() -> eframe::Result {
                     .map(|p| p.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "brushes".to_string())
             });
-            return match crate::brushes::generate_ship_pack(std::path::Path::new(&dir)) {
+            return match pixforge::generate_ship_pack(std::path::Path::new(&dir)) {
                 Ok(files) => {
                     println!("regenerated {} brush-pack files in {dir}:", files.len());
                     for f in &files {
@@ -54,6 +45,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "PixForge",
         options,
-        Box::new(|cc| Ok(Box::new(app::PixForgeApp::new(cc)))),
+        Box::new(|cc| Ok(Box::new(pixforge::PixForgeApp::new(cc)))),
     )
 }

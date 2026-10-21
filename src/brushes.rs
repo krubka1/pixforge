@@ -1113,9 +1113,15 @@ pub fn parse_gbr(bytes: &[u8]) -> Result<TextureData, String> {
     // Pixels start exactly after the header (header_size already includes the
     // brush-name bytes), for both v1 and v2.
     let pixels_start = header_size.max(20);
-    let pixels = (width as usize).saturating_mul(height as usize);
     let data = &bytes[pixels_start.min(bytes.len())..];
-    if data.len() < pixels * depth as usize {
+    // Checked, not saturating: a saturated `pixels` times `depth` would wrap
+    // in release and pass the truncation check (found by the `gbr` fuzzer).
+    // The RGBA output needs `pixels * 4`, so bound that too.
+    let pixels = (width as usize)
+        .checked_mul(height as usize)
+        .filter(|&p| p.checked_mul(4).is_some())
+        .ok_or_else(|| "brush dimensions too large".to_string())?;
+    if data.len() / (depth as usize) < pixels {
         return Err("truncated brush data".to_string());
     }
 

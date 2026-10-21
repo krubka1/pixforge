@@ -120,6 +120,29 @@ fn decompress(data: &[u8]) -> io::Result<Vec<u8>> {
     Ok(img.to_rgba8().into_raw())
 }
 
+/// A layer scalar from the file, or the format's default if it is NaN or
+/// infinite. Unlike geometry these have an obvious safe fallback, so a single
+/// bad value doesn't cost the user the whole project.
+fn finite_or(v: f32, default: f32) -> f32 {
+    if v.is_finite() {
+        v
+    } else {
+        default
+    }
+}
+
+/// Bilinear resample of `tex` to exactly `w`x`h`.
+fn resample(tex: &TextureData, w: u32, h: u32) -> io::Result<TextureData> {
+    let img = image::RgbaImage::from_raw(tex.width, tex.height, tex.rgba.clone())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "layer atlas size mismatch"))?;
+    let out = image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle);
+    Ok(TextureData {
+        width: w,
+        height: h,
+        rgba: out.into_raw(),
+    })
+}
+
 /// Serializes the full mesh + layer stack into the `.pixforge` binary format.
 pub fn save_project(path: &str, mesh: &MeshData) -> io::Result<()> {
     let mut w = Writer::new();
@@ -195,8 +218,12 @@ pub fn save_project(path: &str, mesh: &MeshData) -> io::Result<()> {
 
 /// Loads a `.pixforge` project back into a `MeshData`.
 pub fn load_project(path: &str) -> io::Result<MeshData> {
-    let data = std::fs::read(path)?;
-    let mut r = Reader::new(&data);
+    load_project_bytes(&std::fs::read(path)?)
+}
+
+/// `load_project` on bytes already in memory; the fuzz target's entry point.
+pub fn load_project_bytes(data: &[u8]) -> io::Result<MeshData> {
+    let mut r = Reader::new(data);
     if r.bytes(MAGIC.len())? != MAGIC {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -257,6 +284,18 @@ pub fn load_project(path: &str) -> io::Result<MeshData> {
     for _ in 0..n_idx {
         indices.push(r.u32()?);
     }
+    // Geometry can't be repaired sensibly, so a NaN or infinite coordinate
+    // rejects the file: it would poison the bounds, camera fit and BVH.
+    let vec_finite = |v: &glam::Vec3| v.is_finite();
+    if !positions.iter().all(vec_finite)
+        || !normals.iter().all(vec_finite)
+        || !uvs.iter().all(|(u, v)| u.is_finite() && v.is_finite())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "non-finite vertex data",
+        ));
+    }
     if n_nrm != n_pos || n_uv != n_pos {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -293,7 +332,7 @@ pub fn load_project(path: &str) -> io::Result<MeshData> {
     for _ in 0..layer_count {
         let name = r.string()?;
         let visible = r.bytes(1)?[0] != 0;
-        let opacity = r.f32()?;
+        let opacity = finite_or(r.f32()?, 1.0);
         let width = r.u32()?;
         let height = r.u32()?;
         let size = r.u32()? as usize;
@@ -317,24 +356,45 @@ pub fn load_project(path: &str) -> io::Result<MeshData> {
             BlendMode::Normal
         };
         let (roughness, metallic, emissive, ambient_occlusion) = if version >= 3 {
-            (r.f32()?, r.f32()?, r.f32()?, r.f32()?)
+            (
+                finite_or(r.f32()?, 0.55),
+                finite_or(r.f32()?, 0.0),
+                finite_or(r.f32()?, 0.0),
+                finite_or(r.f32()?, 1.0),
+            )
         } else {
             (0.55, 0.0, 0.0, 1.0)
         };
-        let layer_height = if version >= 4 { r.f32()? } else { 0.0 };
-        let bump_strength = if version >= 4 { r.f32()? } else { 2.0 };
+        let layer_height = if version >= 4 {
+            finite_or(r.f32()?, 0.0)
+        } else {
+            0.0
+        };
+        let bump_strength = if version >= 4 {
+            finite_or(r.f32()?, 2.0)
+        } else {
+            2.0
+        };
         let locked = if version >= 5 {
             r.bytes(1)?[0] != 0
         } else {
             false
         };
         let (clearcoat, clearcoat_roughness, specular_ior) = if version >= 6 {
-            (r.f32()?, r.f32()?, r.f32()?)
+            (
+                finite_or(r.f32()?, 0.0),
+                finite_or(r.f32()?, 0.6),
+                finite_or(r.f32()?, 1.5),
+            )
         } else {
             (0.0, 0.6, 1.5)
         };
         let emissive_color = if version >= 6 {
-            [r.f32()?, r.f32()?, r.f32()?]
+            [
+                finite_or(r.f32()?, 1.0),
+                finite_or(r.f32()?, 1.0),
+                finite_or(r.f32()?, 1.0),
+            ]
         } else {
             [1.0, 1.0, 1.0]
         };
@@ -360,6 +420,17 @@ pub fn load_project(path: &str) -> io::Result<MeshData> {
                 rgba,
             },
         });
+    }
+
+    // The app keeps every layer the same size (Resize applies to all of them)
+    // and compositing skips any layer that differs, so a mismatched layer from
+    // an outside file would silently never show. Resample it to match instead.
+    if let Some((w, h)) = layers.first().map(|l| (l.texture.width, l.texture.height)) {
+        for layer in &mut layers[1..] {
+            if (layer.texture.width, layer.texture.height) != (w, h) {
+                layer.texture = resample(&layer.texture, w, h)?;
+            }
+        }
     }
 
     let active_layer = active_layer.min(layers.len().saturating_sub(1));
@@ -421,9 +492,9 @@ mod tests {
                 specular_ior: 1.5,
                 emissive_color: [1.0, 1.0, 1.0],
                 texture: TextureData {
-                    width: 2,
-                    height: 3,
-                    rgba: [255, 0, 0, 128].repeat(6),
+                    width: 4,
+                    height: 4,
+                    rgba: [255, 0, 0, 128].repeat(16),
                 },
             },
         ];
@@ -627,5 +698,49 @@ mod tests {
         assert!(load_project(&ps).is_ok());
         assert!(!std::path::Path::new(&format!("{ps}.tmp")).exists());
         let _ = std::fs::remove_file(&path);
+    }
+
+    fn temp_path(name: &str) -> String {
+        std::env::temp_dir()
+            .join(format!("{name}_{}.pixforge", std::process::id()))
+            .to_string_lossy()
+            .to_string()
+    }
+
+    #[test]
+    fn resamples_mismatched_layers_to_the_first() {
+        let mut mesh = sample_mesh();
+        mesh.layers[1].texture = TextureData {
+            width: 2,
+            height: 3,
+            rgba: [255, 0, 0, 128].repeat(6),
+        };
+        let ps = temp_path("pixforge_mismatch");
+        save_project(&ps, &mesh).expect("save");
+        let loaded = load_project(&ps).expect("load");
+        let _ = std::fs::remove_file(&ps);
+        let t = &loaded.layers[1].texture;
+        assert_eq!((t.width, t.height), (4, 4));
+        assert_eq!(t.rgba, [255, 0, 0, 128].repeat(16), "solid colour survives");
+    }
+
+    #[test]
+    fn non_finite_values_reject_geometry_and_default_layer_scalars() {
+        let mut mesh = sample_mesh();
+        mesh.layers[0].opacity = f32::NAN;
+        mesh.layers[0].roughness = f32::INFINITY;
+        let ps = temp_path("pixforge_nan_layer");
+        save_project(&ps, &mesh).expect("save");
+        let loaded = load_project(&ps).expect("bad layer scalars still load");
+        assert_eq!(loaded.layers[0].opacity, 1.0);
+        assert_eq!(loaded.layers[0].roughness, 0.55);
+
+        mesh.positions[0].x = f32::NAN;
+        save_project(&ps, &mesh).expect("save");
+        let Err(err) = load_project(&ps) else {
+            panic!("NaN position must fail");
+        };
+        assert_eq!(err.to_string(), "non-finite vertex data");
+        let _ = std::fs::remove_file(&ps);
     }
 }

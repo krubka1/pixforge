@@ -1268,10 +1268,62 @@ fn to_rgba(img: &gltf::image::Data) -> Option<(u32, u32, Vec<u8>)> {
 }
 
 pub fn load_gltf(path: &str) -> LoadedModel {
-    let (document, buffers, images) = match gltf::import(path) {
-        Ok(v) => v,
-        Err(_) => return LoadedModel::Invalid,
+    match std::fs::read(path) {
+        Ok(bytes) if gltf_prechecks_pass(&bytes) => {}
+        _ => return LoadedModel::Invalid,
+    }
+    match gltf::import(path) {
+        Ok((document, buffers, images)) => from_gltf(document, buffers, images),
+        Err(_) => LoadedModel::Invalid,
+    }
+}
+
+/// `load_gltf` on a `.glb` or self-contained `.gltf` already in memory (no
+/// external `.bin` or image files); the fuzz target's entry point.
+pub fn load_gltf_slice(bytes: &[u8]) -> LoadedModel {
+    if !gltf_prechecks_pass(bytes) {
+        return LoadedModel::Invalid;
+    }
+    match gltf::import_slice(bytes) {
+        Ok((document, buffers, images)) => from_gltf(document, buffers, images),
+        Err(_) => LoadedModel::Invalid,
+    }
+}
+
+/// Rejects inputs that panic inside the `gltf` crate (1.4.1) itself rather
+/// than returning an error. Both were found by the `gltf` fuzz target.
+///
+/// * A `.glb` header declaring a total length under its own 12 bytes
+///   underflows `length - 12`. Release builds wrap and fail cleanly, but dev
+///   builds (overflow checks on) panic.
+/// * Validation looks up each primitive's POSITION accessor with an unchecked
+///   index, so a file naming a missing accessor panics inside `gltf::import`
+///   (and aborts the app). That one reference is checked here on an
+///   unvalidated parse; the import's own validation covers every other
+///   reference safely.
+fn gltf_prechecks_pass(bytes: &[u8]) -> bool {
+    if let Some(len) = bytes.strip_prefix(b"glTF").and_then(|rest| rest.get(4..8)) {
+        if u32::from_le_bytes([len[0], len[1], len[2], len[3]]) < 12 {
+            return false;
+        }
+    }
+    let Ok(gltf) = gltf::Gltf::from_slice_without_validation(bytes) else {
+        return false;
     };
+    let json = gltf.document.as_json();
+    let position = gltf::json::validation::Checked::Valid(gltf::Semantic::Positions);
+    json.meshes
+        .iter()
+        .flat_map(|m| &m.primitives)
+        .filter_map(|p| p.attributes.get(&position))
+        .all(|i| i.value() < json.accessors.len())
+}
+
+fn from_gltf(
+    document: gltf::Document,
+    buffers: Vec<gltf::buffer::Data>,
+    images: Vec<gltf::image::Data>,
+) -> LoadedModel {
 
     // Pass 1: collect the distinct base-color images used by any primitive.
     let mut slot_of_image: HashMap<usize, usize> = HashMap::new();
@@ -1523,8 +1575,18 @@ pub fn load_gltf(path: &str) -> LoadedModel {
         }
     }
 
-    if positions.is_empty() {
+    // A NaN or infinite vertex (possibly produced by a degenerate node
+    // transform) would poison the bounds, camera fit and paint BVH.
+    if positions.is_empty()
+        || !positions.iter().all(|p| p.is_finite())
+        || !uvs.iter().all(|(u, v)| u.is_finite() && v.is_finite())
+    {
         return LoadedModel::Invalid;
+    }
+    for n in &mut normals {
+        if !n.is_finite() {
+            *n = Vec3::ZERO;
+        }
     }
 
     LoadedModel::Mesh(MeshData {

@@ -3563,7 +3563,13 @@ pub fn weld_vertex_positions(positions: &[Vec3]) -> Vec<u32> {
         for dx in -1..=1i64 {
             for dy in -1..=1i64 {
                 for dz in -1..=1i64 {
-                    let probe = [c[0] + dx, c[1] + dy, c[2] + dz];
+                    // Saturating: a huge (finite) coordinate puts the cell at
+                    // the i64 limit, where `+ 1` would overflow.
+                    let probe = [
+                        c[0].saturating_add(dx),
+                        c[1].saturating_add(dy),
+                        c[2].saturating_add(dz),
+                    ];
                     if let Some(bucket) = grid.get(&probe) {
                         for &j in bucket {
                             if (*p - positions[j]).length_squared() <= tol2 {

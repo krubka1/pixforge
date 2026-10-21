@@ -48,3 +48,20 @@ jobs:
 
       - name: Validate the WiX sources
         run: python3 packaging/check_wix.py
+
+  windows:
+    name: Windows build and test
+    # The release only ever builds on Windows, so without this job the
+    # Windows-only paths (build.rs embedding the icon and version resource,
+    # replacing a project file by rename on NTFS) first run on release day.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: cargo test
+        run: cargo test

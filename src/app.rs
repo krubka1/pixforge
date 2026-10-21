@@ -141,6 +141,11 @@ struct Core {
     settings_preview_flat: Option<(u64, u32, TextureHandle)>,
     /// Undo/redo history of full-texture snapshots.
     history: EditHistory,
+    /// Periodic background save of the open project, for crash recovery.
+    autosave: crate::recovery::Autosave,
+    /// A previous session left a recovery file; the restore dialog is up and
+    /// autosave holds off so it can't overwrite that file first.
+    recovery_prompt: bool,
     /// Target atlas resolution (longest side) for Resize / Blank (not persisted).
     atlas_res: u32,
     /// Right-click brush menu popped up over the viewport (not persisted).
@@ -373,6 +378,10 @@ struct EditHistory {
     limit: usize,
     undo_bytes: u64,
     redo_bytes: u64,
+    /// Bumped by every record, undo and redo; never reset. Crash recovery
+    /// compares it against the count at its last save to tell whether there
+    /// is anything new to autosave.
+    edits: u64,
 }
 
 impl EditHistory {
@@ -383,10 +392,12 @@ impl EditHistory {
             limit: limit.max(1),
             undo_bytes: 0,
             redo_bytes: 0,
+            edits: 0,
         }
     }
 
     fn record(&mut self, snap: LayerStackSnapshot) {
+        self.edits += 1;
         self.undo_bytes += snap.footprint_bytes();
         self.undo.push(snap);
         self.evict_oldest();
@@ -418,6 +429,7 @@ impl EditHistory {
     /// Pops the state to restore to, pushing `current` onto the redo stack.
     fn undo(&mut self, current: LayerStackSnapshot) -> Option<LayerStackSnapshot> {
         let snap = self.undo.pop()?;
+        self.edits += 1;
         self.undo_bytes -= snap.footprint_bytes();
         self.redo_bytes += current.footprint_bytes();
         self.redo.push(current);
@@ -427,6 +439,7 @@ impl EditHistory {
     /// Pops the state to restore to, pushing `current` onto the undo stack.
     fn redo(&mut self, current: LayerStackSnapshot) -> Option<LayerStackSnapshot> {
         let snap = self.redo.pop()?;
+        self.edits += 1;
         self.redo_bytes -= snap.footprint_bytes();
         self.undo_bytes += current.footprint_bytes();
         self.undo.push(current);
@@ -1627,6 +1640,8 @@ impl PixForgeApp {
             settings_preview: None,
             settings_preview_flat: None,
             history: EditHistory::new(24),
+            autosave: crate::recovery::Autosave::new(user_config_dir().join("recovery.pixforge")),
+            recovery_prompt: false,
             atlas_res: 512,
             brush_menu_open: false,
             brush_menu_pos: None,
@@ -1663,6 +1678,7 @@ impl PixForgeApp {
             restore_view: None,
             status: "Default sphere and material — File > Open to load a .gltf/.glb".to_string(),
         };
+        core.recovery_prompt = core.autosave.has_recovery();
 
         if let Some(mem) = memory {
             core.panel_visible = mem.panel_visible;
@@ -1792,14 +1808,18 @@ impl PixForgeApp {
     fn save_project(&mut self, path: &str) {
         match self.core.mesh.as_ref() {
             Some(mesh) => match crate::project::save_project(path, mesh) {
-                Ok(()) => self.core.status = format!("Saved project to {path}"),
+                Ok(()) => {
+                    self.core.autosave.mark_saved(self.core.history.edits);
+                    self.core.status = format!("Saved project to {path}");
+                }
                 Err(e) => self.core.status = format!("Save failed: {e}"),
             },
             None => self.core.status = "Nothing to save — no model loaded".to_string(),
         }
     }
 
-    fn open_project(&mut self, path: &str) {
+    /// Returns whether the project loaded; failures go to the status line.
+    fn open_project(&mut self, path: &str) -> bool {
         match crate::project::load_project(path) {
             Ok(mesh) => {
                 let center = mesh_center(&mesh);
@@ -1814,8 +1834,12 @@ impl PixForgeApp {
                 self.core.stroke = None;
                 self.core.history.clear();
                 self.core.status = format!("Opened project {path}");
+                true
             }
-            Err(e) => self.core.status = format!("Failed to open project: {e}"),
+            Err(e) => {
+                self.core.status = format!("Failed to open project: {e}");
+                false
+            }
         }
     }
 
@@ -2148,6 +2172,11 @@ impl eframe::App for PixForgeApp {
     }
 
     fn on_exit(&mut self) {
+        // A clean exit leaves nothing to recover. An undecided restore prompt
+        // keeps the file, so closing without answering doesn't lose it.
+        if !self.core.recovery_prompt {
+            self.core.autosave.discard();
+        }
         self.save_ui_memory();
         save_palettes(&self.core.palettes);
     }
@@ -2171,6 +2200,62 @@ impl eframe::App for PixForgeApp {
             let (dock_state, core) = (&mut self.dock_state, &mut self.core);
             DockArea::new(dock_state).show_inside(ui, &mut PixForgeTabViewer { core });
         });
+
+        if self.core.recovery_prompt {
+            self.recovery_dialog(ui);
+        }
+        let busy = self.core.recovery_prompt || self.core.stroke.is_some();
+        if let Some(due) =
+            self.core
+                .autosave
+                .tick(self.core.history.edits, self.core.mesh.as_ref(), busy)
+        {
+            ui.ctx().request_repaint_after(due);
+        }
+    }
+}
+
+impl PixForgeApp {
+    /// Offers to reopen the autosave a crashed session left behind.
+    fn recovery_dialog(&mut self, ui: &mut Ui) {
+        let mut choice = None;
+        egui::Modal::new(Id::new("recovery_dialog")).show(ui.ctx(), |ui| {
+            ui.heading("Restore unsaved work?");
+            ui.label(
+                "PixForge didn't close cleanly last time. \
+                 Its autosave of the project you were painting is still on disk.",
+            );
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Restore").clicked() {
+                    choice = Some(true);
+                }
+                if ui.button("Discard").clicked() {
+                    choice = Some(false);
+                }
+            });
+        });
+        match choice {
+            Some(true) => {
+                let path = self.core.autosave.path().to_string_lossy().into_owned();
+                if self.open_project(&path) {
+                    self.core.autosave.mark_restored(self.core.history.edits);
+                    self.core.status =
+                        "Restored autosaved work — use Save Project to keep it".to_string();
+                } else {
+                    // An unreadable autosave would otherwise re-prompt on
+                    // every launch.
+                    self.core.autosave.discard();
+                }
+                self.core.recovery_prompt = false;
+            }
+            Some(false) => {
+                self.core.autosave.discard();
+                self.core.status = "Discarded autosaved work".to_string();
+                self.core.recovery_prompt = false;
+            }
+            None => {}
+        }
     }
 }
 
@@ -2219,7 +2304,7 @@ impl PixForgeApp {
                                 .add_filter("PixForge project", &["pixforge"])
                                 .pick_file()
                             {
-                                self.open_project(&path.to_string_lossy());
+                                let _ = self.open_project(&path.to_string_lossy());
                             }
                         }
                         ui.separator();
@@ -2518,7 +2603,7 @@ if ui.button("Open Environment / Skybox…").clicked() {
             .add_filter("PixForge project", &["pixforge"])
             .pick_file()
         {
-            self.open_project(&path.to_string_lossy());
+            let _ = self.open_project(&path.to_string_lossy());
         }
     }
 

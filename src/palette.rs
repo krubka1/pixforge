@@ -116,17 +116,19 @@ pub fn parse_palette(bytes: &[u8], name_hint: &str) -> Palette {
 }
 
 fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    if s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix) {
-        Some(&s[prefix.len()..])
-    } else {
-        None
+    // `get` rather than slicing: the cut can land inside a multi-byte
+    // character of a non-ASCII line (found by the `palette` fuzzer).
+    match s.get(..prefix.len()) {
+        Some(head) if head.eq_ignore_ascii_case(prefix) => Some(&s[prefix.len()..]),
+        _ => None,
     }
 }
 
 /// Decode `#RRGGBB` / `#RRGGBBAA` (leading `#` optional).
 fn hex_to_rgba(hex: &str) -> Option<[u8; 4]> {
     let digits = hex.strip_prefix('#').unwrap_or(hex);
-    if digits.len() != 6 && digits.len() != 8 {
+    // ASCII only, so the byte-offset slices below can't split a character.
+    if !digits.is_ascii() || (digits.len() != 6 && digits.len() != 8) {
         return None;
     }
     let parse = |i: usize| u8::from_str_radix(&digits[i..i + 2], 16).ok();
