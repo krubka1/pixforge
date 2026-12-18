@@ -170,7 +170,6 @@
             <!-- BEGIN GENERATED BRUSH COMPONENT REFS -->
             <ComponentRef Id='BrushesRoot'/>
             <ComponentRef Id='BrushSet_Grain'/>
-            <ComponentRef Id='BrushSet_Material'/>
             <ComponentRef Id='BrushSet_Spiky'/>
             <ComponentRef Id='BrushSet_Spot'/>
             <ComponentRef Id='BrushSet_Stroke'/>

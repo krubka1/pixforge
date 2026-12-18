@@ -25,20 +25,6 @@
                     <RegistryValue Root='HKCU' Key='Software\PixForge' Name='BrushSet_Grain' Type='integer' Value='1' KeyPath='yes' />
                 </Component>
             </Directory>
-            <!-- Material -->
-            <Directory Id='BRUSH_Material' Name='Material'>
-                <Component Id='BrushSet_Material' Guid='263E3953-4981-5381-8E0D-A814882CAD84'>
-                    <File Id='Brush_Material_BrushedMetal_png' Name='BrushedMetal.png' DiskId='1' Source='brushes\Material\BrushedMetal.png' />
-                    <File Id='Brush_Material_Canvas_png' Name='Canvas.png' DiskId='1' Source='brushes\Material\Canvas.png' />
-                    <File Id='Brush_Material_Concrete_png' Name='Concrete.png' DiskId='1' Source='brushes\Material\Concrete.png' />
-                    <File Id='Brush_Material_Grunge_png' Name='Grunge.png' DiskId='1' Source='brushes\Material\Grunge.png' />
-                    <File Id='Brush_Material_PebbledLeather_png' Name='PebbledLeather.png' DiskId='1' Source='brushes\Material\PebbledLeather.png' />
-                    <File Id='Brush_Material_Sand_png' Name='Sand.png' DiskId='1' Source='brushes\Material\Sand.png' />
-                    <File Id='Brush_Material_Stone_png' Name='Stone.png' DiskId='1' Source='brushes\Material\Stone.png' />
-                    <RemoveFolder Id='RemoveBrush_Material' Directory='BRUSH_Material' On='uninstall' />
-                    <RegistryValue Root='HKCU' Key='Software\PixForge' Name='BrushSet_Material' Type='integer' Value='1' KeyPath='yes' />
-                </Component>
-            </Directory>
             <!-- Spiky -->
             <Directory Id='BRUSH_Spiky' Name='Spiky'>
                 <Component Id='BrushSet_Spiky' Guid='98A83BA5-0FAE-5E2B-AB91-94D46AB44C87'>
