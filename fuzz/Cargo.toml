@@ -46,3 +46,10 @@ path = "fuzz_targets/palette.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "livelink"
+path = "fuzz_targets/livelink.rs"
+test = false
+doc = false
+bench = false

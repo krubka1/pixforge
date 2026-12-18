@@ -19,7 +19,15 @@
 //! layer's height and bump-strength f32s after those; version 5 appends a
 //! single `locked` byte; version 6 appends the layer's clearcoat, clearcoat
 //! roughness, specular IOR and emissive color (RGBA) f32s after the locked
-//! byte. Older files load fine and default the missing pieces (`Normal` blend,
+//! byte. Version 7 appends a mask block: a `has_mask` byte, and when it is
+//! set a `mask_enabled` byte plus the mask atlas (rgba_len u32 + PNG bytes,
+//! the layer's width and height). Version 8 appends a decal block: a
+//! `has_decal` byte, and when set the decal image (width u32, height u32,
+//! len u32 + PNG bytes), centre / normal / up (3 f32 each), size, rotation, stretch,
+//! a flip byte, depth and fade (f32). Version 9 appends a material block:
+//! a `has_pattern` byte, and when set the material name (len u32 + UTF-8),
+//! its scale (f32) and the relief map (len u32 + PNG, the layer's size).
+//! Older files load fine and default the missing pieces (`Normal` blend,
 //! default material, flat height, default bump strength, unlocked, no coat,
 //! neutral 1.5 IOR, white emission).
 //!
@@ -32,7 +40,7 @@ use std::io::{self, Read, Write};
 use crate::io::{BlendMode, Layer, MeshData, TextureData};
 
 const MAGIC: &[u8; 9] = b"PIXFORGE\0";
-const VERSION: u32 = 6;
+const VERSION: u32 = 9;
 
 struct Writer {
     buf: Vec<u8>,
@@ -143,6 +151,41 @@ fn resample(tex: &TextureData, w: u32, h: u32) -> io::Result<TextureData> {
     })
 }
 
+/// Reads a version-8 decal block; non-finite or degenerate placements are
+/// rejected rather than projected.
+fn read_decal(r: &mut Reader) -> io::Result<crate::decal::Decal> {
+    let (iw, ih) = (r.u32()?, r.u32()?);
+    if iw == 0 || ih == 0 || iw > 16384 || ih > 16384 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "bad decal image size"));
+    }
+    let size = r.u32()? as usize;
+    let rgba = decompress(&r.bytes(size)?)?;
+    if rgba.len() as u64 != iw as u64 * ih as u64 * 4 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "decal image size mismatch"));
+    }
+    let mut v3 = || -> io::Result<glam::Vec3> { Ok(glam::Vec3::new(r.f32()?, r.f32()?, r.f32()?)) };
+    let (center, normal, up) = (v3()?, v3()?, v3()?);
+    let (dsize, rotation, stretch) = (r.f32()?, r.f32()?, r.f32()?);
+    let flip_x = r.bytes(1)?[0] != 0;
+    let (depth, fade) = (r.f32()?, r.f32()?);
+    let normal = normal.try_normalize();
+    if !center.is_finite() || normal.is_none() || !up.is_finite() || !(dsize.is_finite() && dsize > 0.0) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "bad decal placement"));
+    }
+    let image = std::sync::Arc::new(TextureData {
+        width: iw,
+        height: ih,
+        rgba,
+    });
+    let mut d = crate::decal::Decal::new(image, center, normal.unwrap(), up, dsize);
+    d.rotation = finite_or(rotation, 0.0);
+    d.stretch = finite_or(stretch, 1.0).clamp(0.01, 100.0);
+    d.flip_x = flip_x;
+    d.depth = finite_or(depth, 0.5).clamp(0.01, 4.0);
+    d.fade = finite_or(fade, 0.3).clamp(0.0, 1.0);
+    Ok(d)
+}
+
 /// Serializes the full mesh + layer stack into the `.pixforge` binary format.
 pub fn save_project(path: &str, mesh: &MeshData) -> io::Result<()> {
     let mut w = Writer::new();
@@ -199,6 +242,54 @@ pub fn save_project(path: &str, mesh: &MeshData) -> io::Result<()> {
         w.f32(layer.emissive_color[0]);
         w.f32(layer.emissive_color[1]);
         w.f32(layer.emissive_color[2]);
+        // A mask of the wrong size can't be composited; don't persist it.
+        match layer.mask.as_ref().filter(|m| {
+            m.width == layer.texture.width && m.height == layer.texture.height
+        }) {
+            Some(mask) => {
+                w.bytes(&[1, layer.mask_enabled as u8]);
+                let compressed = compress(mask.width, mask.height, &mask.rgba)?;
+                w.u32(len_u32(compressed.len())?);
+                w.bytes(&compressed);
+            }
+            None => w.bytes(&[0]),
+        }
+        match layer.decal.as_ref() {
+            Some(d) => {
+                w.bytes(&[1]);
+                w.u32(d.image.width);
+                w.u32(d.image.height);
+                let png = compress(d.image.width, d.image.height, &d.image.rgba)?;
+                w.u32(len_u32(png.len())?);
+                w.bytes(&png);
+                for v in [d.center, d.normal, d.up] {
+                    w.f32(v.x);
+                    w.f32(v.y);
+                    w.f32(v.z);
+                }
+                w.f32(d.size);
+                w.f32(d.rotation);
+                w.f32(d.stretch);
+                w.bytes(&[d.flip_x as u8]);
+                w.f32(d.depth);
+                w.f32(d.fade);
+            }
+            None => w.bytes(&[0]),
+        }
+        match layer.pattern.as_ref().filter(|p| {
+            p.height.width == layer.texture.width && p.height.height == layer.texture.height
+        }) {
+            Some(p) => {
+                w.bytes(&[1]);
+                w.u32(len_u32(p.material.len())?);
+                w.bytes(p.material.as_bytes());
+                w.f32(p.scale);
+                let png = compress(p.height.width, p.height.height, &p.height.rgba)?;
+                w.u32(len_u32(png.len())?);
+                w.bytes(&png);
+            }
+            None => w.bytes(&[0]),
+        }
     }
 
     // Write beside the target and rename over it, so a crash or full disk
@@ -398,6 +489,55 @@ pub fn load_project_bytes(data: &[u8]) -> io::Result<MeshData> {
         } else {
             [1.0, 1.0, 1.0]
         };
+        let (mask, mask_enabled) = if version >= 7 && r.bytes(1)?[0] != 0 {
+            let enabled = r.bytes(1)?[0] != 0;
+            let size = r.u32()? as usize;
+            let mask_rgba = decompress(&r.bytes(size)?)?;
+            if mask_rgba.len() != rgba.len() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "layer mask size mismatch",
+                ));
+            }
+            (
+                Some(TextureData {
+                    width,
+                    height,
+                    rgba: mask_rgba,
+                }),
+                enabled,
+            )
+        } else {
+            (None, true)
+        };
+        let decal = if version >= 8 && r.bytes(1)?[0] != 0 {
+            Some(read_decal(&mut r)?)
+        } else {
+            None
+        };
+        let pattern = if version >= 9 && r.bytes(1)?[0] != 0 {
+            let material = r.string()?;
+            let scale = finite_or(r.f32()?, 1.0).clamp(0.01, 100.0);
+            let size = r.u32()? as usize;
+            let relief = decompress(&r.bytes(size)?)?;
+            if relief.len() != rgba.len() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "material relief size mismatch",
+                ));
+            }
+            Some(std::sync::Arc::new(crate::io::LayerPattern {
+                material,
+                scale,
+                height: TextureData {
+                    width,
+                    height,
+                    rgba: relief,
+                },
+            }))
+        } else {
+            None
+        };
         layers.push(Layer {
             name,
             visible,
@@ -419,6 +559,10 @@ pub fn load_project_bytes(data: &[u8]) -> io::Result<MeshData> {
                 height,
                 rgba,
             },
+            mask,
+            mask_enabled,
+            decal,
+            pattern,
         });
     }
 
@@ -429,6 +573,13 @@ pub fn load_project_bytes(data: &[u8]) -> io::Result<MeshData> {
         for layer in &mut layers[1..] {
             if (layer.texture.width, layer.texture.height) != (w, h) {
                 layer.texture = resample(&layer.texture, w, h)?;
+                if let Some(m) = layer.mask.as_mut() {
+                    *m = resample(m, w, h)?;
+                }
+                if let Some(p) = layer.pattern.as_mut() {
+                    let height = resample(&p.height, w, h)?;
+                    std::sync::Arc::make_mut(p).height = height;
+                }
             }
         }
     }
@@ -454,6 +605,10 @@ mod tests {
         let mut mesh = MeshData::uv_sphere(0.6, 4, 6);
         mesh.layers = vec![
             Layer {
+                mask: None,
+                mask_enabled: true,
+                decal: None,
+                pattern: None,
                 name: "Base".into(),
                 visible: true,
                 opacity: 1.0,
@@ -476,6 +631,41 @@ mod tests {
                 },
             },
             Layer {
+                // A bypassed mask: both the pixels and the flag must survive.
+                mask: Some(TextureData {
+                    width: 4,
+                    height: 4,
+                    rgba: (0..16u8).flat_map(|i| [255, 255, 255, i * 16]).collect(),
+                }),
+                mask_enabled: false,
+                pattern: Some(std::sync::Arc::new(crate::io::LayerPattern {
+                    material: "Rust".into(),
+                    scale: 1.5,
+                    height: TextureData {
+                        width: 4,
+                        height: 4,
+                        rgba: (0..16u8).flat_map(|i| [0, 0, 0, i * 15]).collect(),
+                    },
+                })),
+                decal: Some({
+                    let mut d = crate::decal::Decal::new(
+                        std::sync::Arc::new(TextureData {
+                            width: 3,
+                            height: 2,
+                            rgba: (0..24u8).collect(),
+                        }),
+                        glam::Vec3::new(0.1, 0.2, 0.6),
+                        glam::Vec3::Z,
+                        glam::Vec3::Y,
+                        0.4,
+                    );
+                    d.rotation = 1.25;
+                    d.stretch = 0.6;
+                    d.flip_x = true;
+                    d.depth = 0.3;
+                    d.fade = 0.7;
+                    d
+                }),
                 name: "Paint 😀".into(), // unicode name survives the round trip
                 visible: false,
                 opacity: 0.35,
@@ -535,7 +725,30 @@ mod tests {
             assert_eq!(l.texture.width, r.texture.width);
             assert_eq!(l.texture.height, r.texture.height);
             assert_eq!(l.texture.rgba, r.texture.rgba);
+            assert_eq!(l.mask, r.mask);
+            assert_eq!(l.mask_enabled, r.mask_enabled);
+            assert_eq!(l.decal, r.decal);
+            assert_eq!(l.pattern, r.pattern);
         }
+        assert_eq!(loaded.layers[1].pattern.as_ref().unwrap().material, "Rust");
+        assert!(loaded.layers[1].decal.is_some());
+        assert!(loaded.layers[1].mask.is_some());
+    }
+
+    #[test]
+    fn rejects_a_mask_of_the_wrong_size() {
+        let mut mesh = sample_mesh();
+        mesh.layers[1].mask = Some(TextureData {
+            width: 2,
+            height: 2,
+            rgba: vec![255; 16],
+        });
+        // A mismatched mask is dropped on save rather than written.
+        let path = temp_path("mask_size");
+        save_project(&path, &mesh).unwrap();
+        let loaded = load_project(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(loaded.layers[1].mask.is_none());
     }
 
     #[test]

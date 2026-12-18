@@ -23,7 +23,7 @@ use glam::Vec3;
 use crate::io::TextureData;
 
 pub use falloff::DabProfile;
-pub use footprint::{Footprint, FootprintKind, SpriteStamp, Window};
+pub use footprint::{sprite_mips, Footprint, FootprintKind, SpriteStamp, Window};
 pub use raster::{local_coverage, pattern_coverage};
 
 /// How a dab interacts with the existing texels.

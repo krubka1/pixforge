@@ -12,7 +12,7 @@ pub fn save_atlas_png(path: &str, tex: &TextureData) -> std::io::Result<()> {
 }
 
 /// Encodes an RGBA atlas into PNG bytes (same encoder `project` uses).
-fn png_bytes(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+pub(crate) fn png_bytes(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
     use image::ImageEncoder;
     let mut buf = Vec::new();
     let enc = image::codecs::png::PngEncoder::new(&mut buf);
@@ -23,7 +23,7 @@ fn png_bytes(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
 /// Re-packs the material map into glTF's ORM layout: R = ambient occlusion,
 /// G = roughness, B = metallic (the app's material atlas stores
 /// R = roughness, G = metallic, B = emissive/3, A = ao).
-fn orm_from_material(tex: &TextureData) -> Vec<u8> {
+pub(crate) fn orm_from_material(tex: &TextureData) -> Vec<u8> {
     let (w, h) = (tex.width, tex.height);
     let mut out = vec![0u8; (w * h * 4) as usize];
     for i in (0..(w * h * 4) as usize).step_by(4) {
@@ -35,19 +35,19 @@ fn orm_from_material(tex: &TextureData) -> Vec<u8> {
     out
 }
 
-/// Extracts the emissive texture: the tinted emissive colour (extras atlas
-/// G/B/A, straight sRGB) scaled by the per-texel emissive intensity (stored /3
-/// in the material atlas B channel), un-clamped back to the 0..=1 glTF range.
-fn emissive_from_maps(material: &TextureData, extras: &TextureData) -> Vec<u8> {
-    let (w, h) = (
-        material.width.max(extras.width),
-        material.height.max(extras.height),
-    );
+/// Extracts the emissive texture: what you painted glows in its own colour,
+/// so it is the albedo scaled by the per-texel emissive intensity (stored /3
+/// in the material atlas B channel), clamped to the 0..=1 glTF range.
+pub(crate) fn emissive_from_maps(albedo: &TextureData, material: &TextureData) -> Vec<u8> {
+    let (w, h) = (material.width, material.height);
     let mut out = vec![0u8; (w * h * 4) as usize];
+    if albedo.rgba.len() != out.len() || material.rgba.len() != out.len() {
+        return out;
+    }
     for i in (0..(w * h * 4) as usize).step_by(4) {
         let e = (material.rgba[i + 2] as f32 / 255.0) * 3.0;
         for c in 0..3 {
-            out[i + c] = (e * (extras.rgba[i + 1 + c] as f32 / 255.0) * 255.0)
+            out[i + c] = (e * (albedo.rgba[i + c] as f32 / 255.0) * 255.0)
                 .round()
                 .clamp(0.0, 255.0) as u8;
         }
@@ -78,7 +78,7 @@ fn coat_from_maps(height: &TextureData, extras: &TextureData) -> Vec<u8> {
 /// by strength * 8 (mirroring `BUMP_SCALE` in the shader) and the horizontal
 /// tilt is capped to 0.85 (mirroring the `perturb_normal` tilt cap), then the
 /// result is packed as a normal map: xy = -dH, z = 1, normalized.
-fn normal_map_from_height(tex: &TextureData) -> Vec<u8> {
+pub(crate) fn normal_map_from_height(tex: &TextureData) -> Vec<u8> {
     let w = tex.width.max(1);
     let h = tex.height.max(1);
     // The output atlas must match the source size exactly (the caller encodes
@@ -178,15 +178,11 @@ pub fn save_glb(path: &str, mesh: &MeshData) -> std::io::Result<()> {
         albedo.width,
         albedo.height,
         &emissive_from_maps(
+            &albedo,
             &TextureData {
                 width: albedo.width,
                 height: albedo.height,
                 rgba: material,
-            },
-            &TextureData {
-                width: albedo.width,
-                height: albedo.height,
-                rgba: extras.clone(),
             },
         ),
     );
@@ -576,16 +572,6 @@ impl BlendMode {
         }
     }
 
-    /// Compact label for a one-row blend picker inside the narrow Layers panel.
-    pub fn short_name(self) -> &'static str {
-        match self {
-            BlendMode::Normal => "Nrm",
-            BlendMode::Multiply => "Mul",
-            BlendMode::Screen => "Scr",
-            BlendMode::Overlay => "Ovl",
-        }
-    }
-
     pub fn to_byte(self) -> u8 {
         match self {
             BlendMode::Normal => 0,
@@ -683,6 +669,47 @@ fn src_over_px(dst: &mut [u8; 4], src: &[u8; 4], opacity: f32, mode: BlendMode) 
 /// (times its opacity) — the standard non-blend-mode source-over mix on every
 /// data channel. Unlike `src_over`, the map's 4th byte (ambient occlusion) is
 /// data, not alpha, so it gets the same mix instead of becoming coverage.
+/// `src_over_material` for a material layer's height: channel R is the
+/// layer's signed `height` times the relief pattern (alpha 0..1 mapped to
+/// -1..1), the other channels are constant.
+fn src_over_height_pattern(
+    acc: &mut TextureData,
+    cover: &TextureData,
+    relief: &TextureData,
+    height: f32,
+    gba: [u8; 3],
+    opacity: f32,
+) {
+    if cover.width != acc.width || cover.height != acc.height || relief.rgba.len() != acc.rgba.len() {
+        return;
+    }
+    let row = acc.width as usize * 4;
+    if row == 0 {
+        return;
+    }
+    acc.rgba
+        .par_chunks_exact_mut(row)
+        .zip(cover.rgba.par_chunks_exact(row))
+        .zip(relief.rgba.par_chunks_exact(row))
+        .for_each(|((ap, sp), rp)| {
+            for i in (0..row).step_by(4) {
+                let sa = sp[i + 3] as f32 / 255.0 * opacity;
+                if sa <= 0.0 {
+                    continue;
+                }
+                let p = rp[i + 3] as f32 / 255.0 * 2.0 - 1.0;
+                let hv = ((height * p).clamp(-1.0, 1.0) + 1.0) * 0.5;
+                let src = [hv, gba[0] as f32 / 255.0, gba[1] as f32 / 255.0, gba[2] as f32 / 255.0];
+                for c in 0..4 {
+                    let d = ap[i + c] as f32 / 255.0;
+                    ap[i + c] = ((src[c] * sa + d * (1.0 - sa)) * 255.0)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                }
+            }
+        });
+}
+
 fn src_over_material(acc: &mut TextureData, cover: &TextureData, rgba: [u8; 4], opacity: f32) {
     if cover.width != acc.width || cover.height != acc.height {
         return;
@@ -784,11 +811,49 @@ pub struct Layer {
     /// the historical hardcoded value). Composited into the height atlas A
     /// channel, encoded (ior - 1.0) / 1.5.
     pub specular_ior: f32,
-    /// Tint of this layer's emission, applied where the emissive intensity
-    /// (0..3 scalar above) is positive: glow = mix(albedo, tint, strength) * strength.
-    /// Composited into the extras atlas G/B/A channels (RGB, straight sRGB).
+    /// Legacy emission tint. Emission now glows in the painted colour, so
+    /// this no longer affects rendering or export; it is kept only so project
+    /// files keep their layout (it is still composited into the extras atlas
+    /// G/B/A channels, which nothing reads).
     pub emissive_color: [f32; 3],
     pub texture: TextureData,
+    /// Optional layer mask, same size as `texture`. Only the alpha channel is
+    /// read: the layer's coverage at a texel is its paint alpha times the
+    /// mask alpha, so 255 reveals the layer and 0 hides it. The RGB bytes are
+    /// kept white so painting the mask with the ordinary stamp machinery
+    /// (which writes colour + alpha) leaves a clean greyscale mask.
+    pub mask: Option<TextureData>,
+    /// Bypass the mask without deleting it (Shift-click in Substance).
+    pub mask_enabled: bool,
+    /// A projected image: the layer's paint is generated from it (and
+    /// regenerated when it moves) until the decal is applied.
+    pub decal: Option<crate::decal::Decal>,
+    /// A material layer (painted from the material library): which material
+    /// it is and its relief pattern. The layer's paint holds the material's
+    /// colours; the pattern's alpha (0..1) scales `height` per texel, so the
+    /// material is bumpy where its pattern says. Shared (`Arc`) so undo
+    /// snapshots don't copy it.
+    pub pattern: Option<std::sync::Arc<LayerPattern>>,
+}
+
+/// See [`Layer::pattern`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerPattern {
+    /// The material library entry this layer was made from.
+    pub material: String,
+    /// Pattern size multiplier it was baked at (1 = the material's default).
+    pub scale: f32,
+    /// Relief in the alpha channel, same size as the layer's paint.
+    pub height: TextureData,
+}
+
+/// What a freshly added mask starts as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaskFill {
+    /// White: the whole layer shows, paint black (erase) to hide.
+    Reveal,
+    /// Black: nothing shows, paint white to reveal.
+    Hide,
 }
 
 impl Layer {
@@ -810,12 +875,140 @@ impl Layer {
             specular_ior: 1.5,
             emissive_color: [1.0, 1.0, 1.0],
             texture,
+            mask: None,
+            mask_enabled: true,
+            decal: None,
+            pattern: None,
         }
     }
 
     pub fn blank(name: impl Into<String>, width: u32, height: u32, fill: [u8; 4]) -> Self {
         Layer::new(name, blank_atlas(width, height, fill))
     }
+
+    /// A copy with the paint and mask downscaled to at most `max_side` texels
+    /// on the longest side (0 or a smaller layer: a plain clone). Resizing
+    /// while copying skips cloning a big atlas only to shrink it.
+    pub fn scaled_copy(&self, max_side: u32) -> Layer {
+        let side = self.texture.width.max(self.texture.height);
+        if max_side == 0 || side <= max_side {
+            return self.clone();
+        }
+        Layer {
+            name: self.name.clone(),
+            texture: resize_atlas(&self.texture, max_side),
+            mask: self.mask.as_ref().map(|m| resize_atlas(m, max_side)),
+            decal: self.decal.clone(),
+            pattern: self.pattern.as_ref().map(|p| {
+                std::sync::Arc::new(LayerPattern {
+                    material: p.material.clone(),
+                    scale: p.scale,
+                    height: resize_atlas(&p.height, max_side),
+                })
+            }),
+            ..*self
+        }
+    }
+
+    /// The mask that currently shapes coverage: present, enabled and the same
+    /// size as the paint (a mismatched mask is ignored, never indexed).
+    pub fn active_mask(&self) -> Option<&TextureData> {
+        self.mask.as_ref().filter(|m| {
+            self.mask_enabled
+                && m.width == self.texture.width
+                && m.height == self.texture.height
+                && m.rgba.len() == self.texture.rgba.len()
+        })
+    }
+
+    /// Coverage alpha at RGBA byte offset `i` (a multiple of 4): paint alpha
+    /// scaled by the mask.
+    #[inline]
+    pub fn coverage_at(&self, i: usize) -> u8 {
+        let a = self.texture.rgba[i + 3];
+        match self.active_mask() {
+            Some(m) => mul_u8(a, m.rgba[i + 3]),
+            None => a,
+        }
+    }
+
+    /// The paint with the mask multiplied into its alpha, ready for the plain
+    /// source-over compositors. Borrows when there is no active mask.
+    pub fn masked_texture(&self) -> std::borrow::Cow<'_, TextureData> {
+        let Some(mask) = self.active_mask() else {
+            return std::borrow::Cow::Borrowed(&self.texture);
+        };
+        let mut tex = self.texture.clone();
+        tex.rgba
+            .par_chunks_exact_mut(4)
+            .zip(mask.rgba.par_chunks_exact(4))
+            .for_each(|(px, m)| px[3] = mul_u8(px[3], m[3]));
+        std::borrow::Cow::Owned(tex)
+    }
+
+    /// Gives the layer a mask filled per `fill`, replacing any existing one.
+    pub fn add_mask(&mut self, fill: MaskFill) {
+        let a = match fill {
+            MaskFill::Reveal => 255,
+            MaskFill::Hide => 0,
+        };
+        self.mask = Some(blank_atlas(
+            self.texture.width,
+            self.texture.height,
+            [255, 255, 255, a],
+        ));
+        self.mask_enabled = true;
+    }
+
+    /// Sets the mask from per-texel coverage values (0..=1, row-major, one
+    /// per texel). Shorter input leaves the remaining texels hidden.
+    pub fn set_mask_from_values(&mut self, values: &[f32]) {
+        let (w, h) = (self.texture.width, self.texture.height);
+        let mut mask = blank_atlas(w, h, [255, 255, 255, 0]);
+        mask.rgba
+            .par_chunks_exact_mut(4)
+            .zip(values.par_iter())
+            .for_each(|(px, v)| px[3] = (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+        self.mask = Some(mask);
+        self.mask_enabled = true;
+    }
+
+    /// Flips the mask: revealed texels become hidden and vice versa.
+    pub fn invert_mask(&mut self) {
+        if let Some(m) = self.mask.as_mut() {
+            m.rgba.par_chunks_exact_mut(4).for_each(|px| px[3] = 255 - px[3]);
+        }
+    }
+
+    /// Bakes the mask into the paint alpha and drops it, so the layer looks
+    /// the same but carries no mask (Substance's "apply mask").
+    pub fn apply_mask(&mut self) {
+        if self.active_mask().is_some() {
+            self.texture = self.masked_texture().into_owned();
+        }
+        self.mask = None;
+        self.mask_enabled = true;
+    }
+
+    /// Swaps the mask into the paint slot (and back on the second call), so
+    /// the brush, fill and seam-dilation code — which all edit
+    /// `layer.texture` — can paint the mask unchanged. Returns `false` when
+    /// the layer has no mask, in which case nothing moved.
+    pub fn swap_mask_with_texture(&mut self) -> bool {
+        match self.mask.as_mut() {
+            Some(m) => {
+                std::mem::swap(m, &mut self.texture);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// `a * b / 255`, rounded.
+#[inline]
+fn mul_u8(a: u8, b: u8) -> u8 {
+    ((a as u32 * b as u32 + 127) / 255) as u8
 }
 
 #[derive(Debug, Clone, Default)]
@@ -881,7 +1074,11 @@ impl MeshData {
         // source unchanged (including its alpha). Returning the layer's own
         // pixels avoids a full-atlas allocation + blend pass for the common
         // single-layer mesh.
-        if visible.len() == 1 && first.opacity == 1.0 && first.blend == BlendMode::Normal {
+        if visible.len() == 1
+            && first.opacity == 1.0
+            && first.blend == BlendMode::Normal
+            && first.active_mask().is_none()
+        {
             return Some(first.texture.clone());
         }
         let (w, h) = (first.texture.width, first.texture.height);
@@ -891,7 +1088,7 @@ impl MeshData {
             rgba: vec![0; (w * h * 4) as usize],
         };
         for layer in visible {
-            src_over(&mut acc, &layer.texture, layer.opacity, layer.blend);
+            src_over(&mut acc, &layer.masked_texture(), layer.opacity, layer.blend);
         }
         Some(acc)
     }
@@ -936,7 +1133,7 @@ impl MeshData {
                 (layer.emissive / 3.0 * 255.0).round().clamp(0.0, 255.0) as u8,
                 (layer.ambient_occlusion * 255.0).round().clamp(0.0, 255.0) as u8,
             ];
-            src_over_material(&mut acc, &layer.texture, texel, layer.opacity);
+            src_over_material(&mut acc, &layer.masked_texture(), texel, layer.opacity);
         }
         Some(acc)
     }
@@ -979,12 +1176,28 @@ impl MeshData {
             let ior_byte = ((layer.specular_ior - 1.0) / 1.5 * 255.0)
                 .round()
                 .clamp(0.0, 255.0) as u8;
-            src_over_material(
-                &mut acc,
-                &layer.texture,
-                [h_byte, s_byte, cc_byte, ior_byte],
-                layer.opacity,
-            );
+            match layer
+                .pattern
+                .as_ref()
+                .filter(|p| p.height.width == w && p.height.height == h)
+            {
+                // A material layer: its relief pattern scales the height per
+                // texel, centred so the pattern carves as much as it raises.
+                Some(p) => src_over_height_pattern(
+                    &mut acc,
+                    &layer.masked_texture(),
+                    &p.height,
+                    layer.height,
+                    [s_byte, cc_byte, ior_byte],
+                    layer.opacity,
+                ),
+                None => src_over_material(
+                    &mut acc,
+                    &layer.masked_texture(),
+                    [h_byte, s_byte, cc_byte, ior_byte],
+                    layer.opacity,
+                ),
+            }
         }
         Some(acc)
     }
@@ -1018,9 +1231,87 @@ impl MeshData {
                 (layer.emissive_color[1].clamp(0.0, 1.0) * 255.0).round() as u8,
                 (layer.emissive_color[2].clamp(0.0, 1.0) * 255.0).round() as u8,
             ];
-            src_over_material(&mut acc, &layer.texture, texel, layer.opacity);
+            src_over_material(&mut acc, &layer.masked_texture(), texel, layer.opacity);
         }
         Some(acc)
+    }
+
+    /// The material, height and extras maps (same seeds and source-over rules
+    /// as `flattened_material_atlas` / `flattened_height_atlas` /
+    /// `flattened_extras_atlas`) composited for just the `w`x`h` region at
+    /// `(x0, y0)`, in one pass over the layers. A stroke touches a small
+    /// rect; recompositing and re-uploading the three full atlases for it
+    /// every few frames was the main per-frame cost of painting.
+    pub fn flattened_maps_region(
+        &self,
+        x0: u32,
+        y0: u32,
+        w: u32,
+        h: u32,
+    ) -> Option<[TextureData; 3]> {
+        let first = self.layers.iter().find(|l| l.visible && l.opacity > 0.0)?;
+        let (tw, th) = (first.texture.width, first.texture.height);
+        if tw == 0 || th == 0 || w == 0 || h == 0 || x0 >= tw || y0 >= th {
+            return None;
+        }
+        let (ww, hh) = (w.min(tw - x0), h.min(th - y0));
+        let n = (ww * hh) as usize;
+        let to_b = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+        let seeds: [[u8; 4]; 3] = [
+            [to_b(0.55), 0, 0, 255],
+            [128, 0, 0, 85],
+            [153, 255, 255, 255],
+        ];
+        let mut maps = seeds.map(|s| TextureData {
+            width: ww,
+            height: hh,
+            rgba: s.repeat(n),
+        });
+        for layer in self.layers.iter().filter(|l| l.visible && l.opacity > 0.0) {
+            if layer.texture.width != tw || layer.texture.height != th {
+                continue;
+            }
+            let texels: [[u8; 4]; 3] = [
+                [
+                    to_b(layer.roughness),
+                    to_b(layer.metallic),
+                    to_b(layer.emissive / 3.0),
+                    to_b(layer.ambient_occlusion),
+                ],
+                [
+                    to_b((layer.height + 1.0) * 0.5),
+                    to_b(layer.bump_strength / 8.0),
+                    to_b(layer.clearcoat),
+                    to_b((layer.specular_ior - 1.0) / 1.5),
+                ],
+                [
+                    to_b(layer.clearcoat_roughness),
+                    to_b(layer.emissive_color[0].clamp(0.0, 1.0)),
+                    to_b(layer.emissive_color[1].clamp(0.0, 1.0)),
+                    to_b(layer.emissive_color[2].clamp(0.0, 1.0)),
+                ],
+            ];
+            for yy in 0..hh {
+                for xx in 0..ww {
+                    let si = (((y0 + yy) * tw + x0 + xx) * 4) as usize;
+                    let sa = layer.coverage_at(si) as f32 / 255.0 * layer.opacity;
+                    if sa <= 0.0 {
+                        continue;
+                    }
+                    let di = ((yy * ww + xx) * 4) as usize;
+                    for (map, texel) in maps.iter_mut().zip(&texels) {
+                        for c in 0..4 {
+                            let s = texel[c] as f32 / 255.0;
+                            let d = map.rgba[di + c] as f32 / 255.0;
+                            map.rgba[di + c] = ((s * sa + d * (1.0 - sa)) * 255.0)
+                                .round()
+                                .clamp(0.0, 255.0) as u8;
+                        }
+                    }
+                }
+            }
+        }
+        Some(maps)
     }
 
     /// Composites only the `w`x`h` texel region starting at `(x0, y0)` into a
@@ -1074,7 +1365,7 @@ impl MeshData {
                                 src.rgba[si],
                                 src.rgba[si + 1],
                                 src.rgba[si + 2],
-                                src.rgba[si + 3],
+                                layer.coverage_at(si),
                             ];
                             src_over_px(&mut dpx, &sp, layer.opacity, layer.blend);
                             dp[xx * 4..xx * 4 + 4].copy_from_slice(&dpx);
@@ -1091,7 +1382,7 @@ impl MeshData {
                             src.rgba[si],
                             src.rgba[si + 1],
                             src.rgba[si + 2],
-                            src.rgba[si + 3],
+                            layer.coverage_at(si),
                         ];
                         let mut dp = [
                             acc.rgba[di],
@@ -1324,7 +1615,6 @@ fn from_gltf(
     buffers: Vec<gltf::buffer::Data>,
     images: Vec<gltf::image::Data>,
 ) -> LoadedModel {
-
     // Pass 1: collect the distinct base-color images used by any primitive.
     let mut slot_of_image: HashMap<usize, usize> = HashMap::new();
     for mesh in document.meshes() {
@@ -1950,6 +2240,123 @@ mod tests {
     use std::fs::File;
     use std::io::Write;
 
+    #[test]
+    fn masks_shape_every_composite() {
+        let (w, h) = (8u32, 4u32);
+        let mut layer = Layer::blank("fill", w, h, [200, 50, 50, 255]);
+        layer.metallic = 1.0;
+        // Left half revealed, right half hidden.
+        layer.set_mask_from_values(
+            &(0..w * h)
+                .map(|i| if i % w < w / 2 { 1.0 } else { 0.0 })
+                .collect::<Vec<_>>(),
+        );
+        let mut mesh = MeshData {
+            layers: vec![Layer::blank("base", w, h, [10, 10, 10, 255]), layer],
+            active_layer: 1,
+            ..Default::default()
+        };
+        let at = |x: u32| (x * 4) as usize;
+        let albedo = mesh.flattened_atlas().unwrap();
+        let material = mesh.flattened_material_atlas().unwrap();
+        assert_eq!(albedo.rgba[at(1)..at(1) + 4], [200, 50, 50, 255]);
+        assert_eq!(albedo.rgba[at(6)..at(6) + 4], [10, 10, 10, 255]);
+        assert_eq!(material.rgba[at(1) + 1], 255, "metal where revealed");
+        assert_eq!(material.rgba[at(6) + 1], 0, "dielectric where hidden");
+
+        // Region composites agree with the full ones under a mask.
+        let region = mesh.flattened_atlas_region(0, 0, w, h).unwrap();
+        assert_eq!(region.rgba, albedo.rgba);
+        let maps = mesh.flattened_maps_region(0, 0, w, h).unwrap();
+        assert_eq!(maps[0].rgba, material.rgba);
+
+        // Bypassing the mask shows the whole layer; inverting flips it.
+        mesh.layers[1].mask_enabled = false;
+        assert_eq!(mesh.flattened_atlas().unwrap().rgba[at(6)..at(6) + 3], [200, 50, 50]);
+        mesh.layers[1].mask_enabled = true;
+        mesh.layers[1].invert_mask();
+        assert_eq!(mesh.flattened_atlas().unwrap().rgba[at(1)..at(1) + 3], [10, 10, 10]);
+
+        // Applying bakes the mask into alpha without changing the look.
+        let before = mesh.flattened_atlas().unwrap();
+        mesh.layers[1].apply_mask();
+        assert!(mesh.layers[1].mask.is_none());
+        assert_eq!(mesh.flattened_atlas().unwrap(), before);
+    }
+
+    #[test]
+    fn mask_swap_round_trips_and_partial_masks_scale_coverage() {
+        let mut layer = Layer::blank("l", 2, 1, [0, 0, 0, 200]);
+        assert!(!layer.swap_mask_with_texture(), "no mask, nothing swapped");
+        layer.add_mask(MaskFill::Reveal);
+        assert_eq!(layer.coverage_at(0), 200);
+        layer.mask.as_mut().unwrap().rgba[3] = 128;
+        assert_eq!(layer.coverage_at(0), 100);
+        let paint = layer.texture.clone();
+        assert!(layer.swap_mask_with_texture());
+        assert_eq!(layer.mask.as_ref(), Some(&paint));
+        assert!(layer.swap_mask_with_texture());
+        assert_eq!(layer.texture, paint);
+        // A mask whose size no longer matches is ignored, never indexed.
+        layer.mask = Some(blank_atlas(1, 1, [255, 255, 255, 0]));
+        assert!(layer.active_mask().is_none());
+        assert_eq!(layer.coverage_at(4), 200);
+        layer.add_mask(MaskFill::Hide);
+        assert_eq!(layer.coverage_at(4), 0);
+    }
+
+    #[test]
+    fn maps_region_matches_full_composite() {
+        // Two layers with partial, uneven coverage and different material
+        // values: the region composite must equal the full atlases cropped to
+        // the same rect, texel for texel.
+        let (w, h) = (16u32, 12u32);
+        let cov = |seed: u32| TextureData {
+            width: w,
+            height: h,
+            rgba: (0..w * h)
+                .flat_map(|i| [10, 20, 30, ((i * 37 + seed * 11) % 256) as u8])
+                .collect(),
+        };
+        let mut a = Layer::new("a", cov(1));
+        a.roughness = 0.2;
+        a.metallic = 0.9;
+        a.height = 0.4;
+        a.clearcoat = 0.7;
+        a.emissive_color = [0.3, 0.6, 0.1];
+        let mut b = Layer::new("b", cov(5));
+        b.opacity = 0.6;
+        b.roughness = 0.8;
+        b.bump_strength = 3.0;
+        b.specular_ior = 2.0;
+        b.clearcoat_roughness = 0.1;
+        let mesh = MeshData {
+            positions: vec![],
+            normals: vec![],
+            uvs: vec![],
+            indices: vec![],
+            layers: vec![a, b],
+            active_layer: 0,
+            dirty: None,
+        };
+        let full = [
+            mesh.flattened_material_atlas().unwrap(),
+            mesh.flattened_height_atlas().unwrap(),
+            mesh.flattened_extras_atlas().unwrap(),
+        ];
+        let (x0, y0, rw, rh) = (3u32, 2u32, 9u32, 7u32);
+        let region = mesh.flattened_maps_region(x0, y0, rw, rh).unwrap();
+        for (m, (f, r)) in full.iter().zip(&region).enumerate() {
+            for y in 0..rh {
+                for x in 0..rw {
+                    let fi = (((y0 + y) * w + x0 + x) * 4) as usize;
+                    let ri = ((y * rw + x) * 4) as usize;
+                    assert_eq!(f.rgba[fi..fi + 4], r.rgba[ri..ri + 4], "map {m} at {x},{y}");
+                }
+            }
+        }
+    }
+
     // Minimal glTF 2.0: one triangle with positions, normals, uv, u16 indices.
     // Buffer base64-encoded inline (data URI) so no external .bin is needed.
     const TRIANGE_B64: &str = "AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAABAAIA";
@@ -2262,6 +2669,10 @@ mod tests {
         let mesh = MeshData {
             layers: vec![
                 Layer {
+                    mask: None,
+                    mask_enabled: true,
+                    decal: None,
+                    pattern: None,
                     name: "bottom".into(),
                     visible: true,
                     opacity: 1.0,
@@ -2284,6 +2695,10 @@ mod tests {
                     },
                 },
                 Layer {
+                    mask: None,
+                    mask_enabled: true,
+                    decal: None,
+                    pattern: None,
                     name: "top".into(),
                     visible: true,
                     opacity: 0.5,
@@ -2350,6 +2765,10 @@ mod tests {
     fn flattened_respects_layer_opacity() {
         let mut mesh = mesh_one([255, 0, 0, 255]); // opaque red bottom
         mesh.layers.push(Layer {
+            mask: None,
+            mask_enabled: true,
+            decal: None,
+            pattern: None,
             name: "L2".into(),
             visible: true,
             opacity: 0.5,
@@ -2382,6 +2801,10 @@ mod tests {
     fn flattened_skips_hidden_and_zero_opacity_layers() {
         let mut mesh = mesh_one([255, 0, 0, 255]);
         mesh.layers.push(Layer {
+            mask: None,
+            mask_enabled: true,
+            decal: None,
+            pattern: None,
             name: "hidden".into(),
             visible: false,
             opacity: 1.0,
@@ -2400,6 +2823,10 @@ mod tests {
             texture: px1([0, 255, 0, 255]), // green, invisible
         });
         mesh.layers.push(Layer {
+            mask: None,
+            mask_enabled: true,
+            decal: None,
+            pattern: None,
             name: "zero".into(),
             visible: true,
             opacity: 0.0,
@@ -2474,6 +2901,10 @@ mod tests {
         let mut mesh = mesh_one([255, 0, 0, 255]);
         mesh.layers[0].roughness = 0.3;
         mesh.layers.push(Layer {
+            mask: None,
+            mask_enabled: true,
+            decal: None,
+            pattern: None,
             name: "L2".into(),
             visible: true,
             opacity: 0.5, // half-strength stroke blends halfway
@@ -2505,6 +2936,10 @@ mod tests {
     fn material_atlas_skips_hidden_and_transparent_layers() {
         let mut mesh = mesh_one([255, 0, 0, 255]);
         mesh.layers.push(Layer {
+            mask: None,
+            mask_enabled: true,
+            decal: None,
+            pattern: None,
             name: "off".into(),
             visible: false,
             opacity: 1.0,
@@ -2557,6 +2992,10 @@ mod tests {
                                      // A half-opacity 0.8-height / 4.0-strength layer over the base blends
                                      // halfway: the paint alpha (255) times opacity 0.5 gives sa = 0.5.
         mesh.layers.push(Layer {
+            mask: None,
+            mask_enabled: true,
+            decal: None,
+            pattern: None,
             name: "L2".into(),
             visible: true,
             opacity: 0.5,
@@ -2726,6 +3165,10 @@ mod tests {
         let h = 128u32;
         let rgba = vec![240u8; (w * h * 4) as usize];
         mesh.layers = vec![Layer {
+            mask: None,
+            mask_enabled: true,
+            decal: None,
+            pattern: None,
             name: "Base".into(),
             visible: true,
             opacity: 1.0,

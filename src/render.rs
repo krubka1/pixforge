@@ -4,6 +4,57 @@ use wgpu::util::DeviceExt;
 
 use crate::io::{MeshData, TextureData};
 
+/// Mip levels for a full chain down to 1x1.
+fn mip_levels(w: u32, h: u32) -> u32 {
+    32 - w.max(h).max(1).leading_zeros()
+}
+
+/// The albedo atlas is stored on the GPU with premultiplied colour (the
+/// shader divides alpha back out). Filtering premultiplied texels is what keeps
+/// paint edges clean: an empty texel contributes nothing, instead of blending
+/// its stale (usually black) colour into the paint next to it.
+fn premultiply(rgba: &[u8]) -> Vec<u8> {
+    let mut out = rgba.to_vec();
+    for px in out.chunks_exact_mut(4) {
+        let a = px[3] as u32;
+        if a < 255 {
+            for c in &mut px[..3] {
+                *c = ((*c as u32 * a + 127) / 255) as u8;
+            }
+        }
+    }
+    out
+}
+
+/// Rebuilds `dst` (a `dw`-wide level) over the block `(x0, y0, x1, y1)` from the
+/// level above (`src`, `sw`x`sh`, premultiplied) by 2x2 averaging. Because the
+/// colour is premultiplied, transparent texels add no colour.
+fn downsample_block(
+    src: &[u8],
+    sw: u32,
+    sh: u32,
+    dst: &mut [u8],
+    dw: u32,
+    (x0, y0, x1, y1): (u32, u32, u32, u32),
+) {
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let mut acc = [0u32; 4];
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let (sx, sy) = ((x * 2 + dx).min(sw - 1), (y * 2 + dy).min(sh - 1));
+                let i = ((sy * sw + sx) * 4) as usize;
+                for c in 0..4 {
+                    acc[c] += src[i + c] as u32;
+                }
+            }
+            let o = ((y * dw + x) * 4) as usize;
+            for c in 0..4 {
+                dst[o + c] = ((acc[c] + 2) / 4) as u8;
+            }
+        }
+    }
+}
+
 /// Brush-cursor mask drawn over the surface by `Renderer`. The mesh is retraced
 /// with a dedicated fragment shader that discards everything outside the brush
 /// footprint, so the cursor conforms to the model exactly instead of being
@@ -25,7 +76,8 @@ pub struct BrushOverlay {
     /// Paint-window mask shape for an anchored texture cursor (`shape == 3`):
     /// 0 round, 1 square, 2 diamond — the user's `Brush::texture_window`.
     pub window: u32,
-    /// RGBA tint of the mask (gamma-space, like the user-picked brush color).
+    /// rgb: the colour the stroke lays down (gamma-space, like the brush
+    /// colour). a: outline width as a fraction of `radius` (geometric shapes).
     pub color: [f32; 4],
     /// Texture-brush stamp rotation in radians (used by `shape == 3`).
     pub rotation: f32,
@@ -42,7 +94,10 @@ pub struct BrushOverlay {
     /// phase as the interpolated vertex phase instead of the world-space
     /// chord, so the cursor previews the same along-surface (geodesic) tile
     /// the stamp paints. `None` (or an empty field) falls back to the chord.
-    pub phases: Option<Vec<f32>>,
+    pub phases: Option<std::sync::Arc<Vec<f32>>>,
+    /// Phase subtracted from `phases` by a rubber-stamp dab preview (the phase
+    /// under the cursor, so the dab is centred there). Unused when anchored.
+    pub phase_origin: [f32; 2],
 }
 
 /// The world-space frame a pattern-locked texture stroke locks to: captured at
@@ -326,9 +381,20 @@ pub struct Renderer {
     /// along-surface tile the stamp paints. Bound only on the overlay vertex
     /// slot 1; the shader falls back to the world chord when the flag is clear.
     phase_buffer: wgpu::Buffer,
+    /// The phase field last written into `phase_buffer`; an identical `Arc`
+    /// next frame skips the (vertex-count sized) upload.
+    uploaded_phases: std::sync::Mutex<Option<std::sync::Arc<Vec<f32>>>>,
     /// The active brush-cursor mask, written into the overlay uniforms each
     /// frame; `None` skips the extra draw entirely.
     pub brush_overlay: Option<BrushOverlay>,
+    /// Show the sky / HDRI behind the model (Blender's "World" background).
+    /// Off: a neutral dark-grey gradient, as in Blender's viewport, while the
+    /// sky still lights the model either way.
+    pub show_world_background: bool,
+    /// Draw magnified texels as hard squares instead of blending them.
+    /// Off by default: with a low-resolution texture on a big surface the
+    /// squares read as blocky, broken brush strokes.
+    crisp_texels: bool,
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     index_count: u32,
@@ -336,9 +402,18 @@ pub struct Renderer {
     bind_group: wgpu::BindGroup,
     default_bind_group: wgpu::BindGroup,
     bind_group_layout: wgpu::BindGroupLayout,
+    /// Texture sampler: bilinear when magnified (smooth paint up close).
     sampler: wgpu::Sampler,
+    /// Same, but magnified texels stay hard squares (the pixel-art look).
+    sampler_crisp: wgpu::Sampler,
     texture: Option<wgpu::Texture>,
     texture_view: Option<wgpu::TextureView>,
+    /// CPU copy of the albedo atlas's whole mip chain (level 0 first, tightly
+    /// packed RGBA8), so a partial upload rebuilds only the touched block of
+    /// each level. The atlas is mipmapped because nearest sampling with no
+    /// mips turns any fine pattern into moiré wherever the surface is seen
+    /// minified (silhouettes, UV-dense poles, zoomed out).
+    texture_mips: Vec<Vec<u8>>,
     /// Per-layer material map texture (RGBA = roughness/metallic/emissive/ao),
     /// kept separate from the albedo atlas. Its bind group binding falls back
     /// to the white view when no map is present.
@@ -839,8 +914,22 @@ impl Renderer {
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             address_mode_w: wgpu::AddressMode::ClampToEdge,
+            // Magnified: bilinear, so paint stays smooth up close. Minified:
+            // trilinear over the mip chain, so a fine pattern averages out
+            // instead of aliasing into moiré at silhouettes and far away.
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        let sampler_crisp = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("mesh_sampler_crisp"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
 
@@ -1109,7 +1198,11 @@ impl Renderer {
             overlay_glow_pipeline,
             overlay_mode_upload,
             phase_buffer,
+            uploaded_phases: std::sync::Mutex::new(None),
             brush_overlay: None,
+            show_world_background: false,
+            crisp_texels: false,
+            sampler_crisp,
             vertex_buffer,
             index_buffer,
             index_count,
@@ -1120,6 +1213,7 @@ impl Renderer {
             sampler,
             texture: None,
             texture_view: None,
+            texture_mips: Vec::new(),
             material_texture: None,
             material_view: None,
             height_texture: None,
@@ -1205,6 +1299,18 @@ impl Renderer {
         self.rebind();
     }
 
+    pub fn crisp_texels(&self) -> bool {
+        self.crisp_texels
+    }
+
+    /// Switches magnified texels between smooth (bilinear) and hard squares.
+    pub fn set_crisp_texels(&mut self, on: bool) {
+        if self.crisp_texels != on {
+            self.crisp_texels = on;
+            self.rebind();
+        }
+    }
+
     /// Rebuilds the current bind group from the base-albedo and material-map
     /// views (falling back to the white texture when either is absent).
     fn rebind(&mut self) {
@@ -1224,6 +1330,11 @@ impl Renderer {
         let env = self.env_view.as_ref().unwrap_or(&self.black_view);
         let brush = self.brush_sprite_view.as_ref().unwrap_or(&self.white_view);
         let extras = self.extras_view.as_ref().unwrap_or(&self.white_view);
+        let tex_sampler = if self.crisp_texels {
+            &self.sampler_crisp
+        } else {
+            &self.sampler
+        };
         let binding = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("mesh_bind_group_t"),
             layout: &self.bind_group_layout,
@@ -1238,7 +1349,7 @@ impl Renderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: wgpu::BindingResource::Sampler(tex_sampler),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
@@ -1246,7 +1357,7 @@ impl Renderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 4,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: wgpu::BindingResource::Sampler(tex_sampler),
                 },
                 wgpu::BindGroupEntry {
                     binding: 5,
@@ -1311,6 +1422,7 @@ impl Renderer {
             None => {
                 self.texture = None;
                 self.texture_view = None;
+                self.texture_mips.clear();
             }
         }
         let material_map = mesh.flattened_material_atlas();
@@ -1374,6 +1486,53 @@ impl Renderer {
             },
         );
         self.rebind();
+    }
+
+    /// Writes the region composites of the material, height and extras maps
+    /// (`MeshData::flattened_maps_region`) at `(x, y)`. `false` (nothing
+    /// written) when any of the three textures is missing or not the full
+    /// `full_w`x`full_h` size; the caller then does a full upload.
+    pub fn update_maps_region(
+        &mut self,
+        maps: &[TextureData; 3],
+        x: u32,
+        y: u32,
+        full_w: u32,
+        full_h: u32,
+    ) -> bool {
+        let targets = [&self.material_texture, &self.height_texture, &self.extras_texture];
+        if targets.iter().any(|t| {
+            t.as_ref()
+                .is_none_or(|t| t.width() != full_w || t.height() != full_h)
+        }) {
+            return false;
+        }
+        for (t, m) in targets.iter().zip(maps) {
+            if m.width == 0 || m.height == 0 || x + m.width > full_w || y + m.height > full_h {
+                return false;
+            }
+            let (padded, stride) = padding::rgba_with_padded_rows(&m.rgba, m.width, m.height);
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: t.as_ref().expect("checked above"),
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x, y, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &padded,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: Some(m.height),
+                },
+                wgpu::Extent3d {
+                    width: m.width,
+                    height: m.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        true
     }
 
     /// Re-uploads (or recreates) the per-layer height/bump map texture. `None`
@@ -1554,7 +1713,8 @@ impl Renderer {
     /// from CPU `TextureData.rgba` rows, keeping the existing GPU resource
     /// alive for in-place updates between frames.
     pub fn update_texture(&mut self, tex: &TextureData) {
-        let (padded, stride) = padding::rgba_with_padded_rows(&tex.rgba, tex.width, tex.height);
+        let pre = premultiply(&tex.rgba);
+        let (padded, stride) = padding::rgba_with_padded_rows(&pre, tex.width, tex.height);
 
         let recreate = match &self.texture {
             Some(existing) => existing.width() != tex.width || existing.height() != tex.height,
@@ -1569,7 +1729,7 @@ impl Renderer {
                     height: tex.height,
                     depth_or_array_layers: 1,
                 },
-                mip_level_count: 1,
+                mip_level_count: mip_levels(tex.width, tex.height),
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Rgba8Unorm,
@@ -1599,7 +1759,69 @@ impl Renderer {
                 depth_or_array_layers: 1,
             },
         );
+        let levels = self.texture.as_ref().map_or(1, |t| t.mip_level_count());
+        self.texture_mips.clear();
+        self.texture_mips.push(pre);
+        let (mut w, mut h) = (tex.width, tex.height);
+        for _ in 1..levels {
+            let (dw, dh) = ((w / 2).max(1), (h / 2).max(1));
+            self.texture_mips.push(vec![0u8; (dw * dh * 4) as usize]);
+            (w, h) = (dw, dh);
+        }
+        self.upload_mips(0, 0, tex.width, tex.height);
         self.rebind();
+    }
+
+    /// Rebuilds the albedo mip levels over the level-0 rect `x, y, w, h`
+    /// (already written into `texture_mips[0]`) and uploads each level's
+    /// touched block: work stays proportional to the painted area.
+    fn upload_mips(&mut self, x: u32, y: u32, w: u32, h: u32) {
+        let Some(texture) = self.texture.as_ref() else {
+            return;
+        };
+        let levels = texture.mip_level_count() as usize;
+        if self.texture_mips.len() != levels {
+            return;
+        }
+        let (mut sw, mut sh) = (texture.width(), texture.height());
+        let (mut x0, mut y0, mut x1, mut y1) = (x, y, (x + w).min(sw), (y + h).min(sh));
+        for level in 1..levels {
+            let (dw, dh) = ((sw / 2).max(1), (sh / 2).max(1));
+            let bx0 = (x0 / 2).min(dw - 1);
+            let by0 = (y0 / 2).min(dh - 1);
+            let bx1 = x1.div_ceil(2).clamp(bx0 + 1, dw);
+            let by1 = y1.div_ceil(2).clamp(by0 + 1, dh);
+            let (prev, rest) = self.texture_mips.split_at_mut(level);
+            downsample_block(&prev[level - 1], sw, sh, &mut rest[0], dw, (bx0, by0, bx1, by1));
+            let (bw, bh) = (bx1 - bx0, by1 - by0);
+            let mut block = Vec::with_capacity((bw * bh * 4) as usize);
+            for row in by0..by1 {
+                let s = ((row * dw + bx0) * 4) as usize;
+                block.extend_from_slice(&rest[0][s..s + (bw * 4) as usize]);
+            }
+            let (padded, stride) = padding::rgba_with_padded_rows(&block, bw, bh);
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: level as u32,
+                    origin: wgpu::Origin3d { x: bx0, y: by0, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &padded,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: Some(bh),
+                },
+                wgpu::Extent3d {
+                    width: bw,
+                    height: bh,
+                    depth_or_array_layers: 1,
+                },
+            );
+            (sw, sh) = (dw, dh);
+            (x0, y0, x1, y1) = (bx0, by0, bx1, by1);
+        }
     }
 
     /// Uploads only a sub-rect of the mesh atlas, leaving the rest untouched.
@@ -1631,8 +1853,18 @@ impl Renderer {
         {
             return false;
         }
-        let (padded, stride) =
-            padding::rgba_with_padded_rows(&region.rgba, region.width, region.height);
+        let pre = premultiply(&region.rgba);
+        let (padded, stride) = padding::rgba_with_padded_rows(&pre, region.width, region.height);
+        if let Some(base) = self.texture_mips.first_mut() {
+            if base.len() == (full_width * full_height * 4) as usize {
+                let row = (region.width * 4) as usize;
+                for r in 0..region.height as usize {
+                    let d = ((y as usize + r) * full_width as usize + x as usize) * 4;
+                    base[d..d + row].copy_from_slice(&pre[r * row..(r + 1) * row]);
+                }
+            }
+        }
+        let texture = self.texture.as_ref().expect("checked above");
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture,
@@ -1652,6 +1884,7 @@ impl Renderer {
                 depth_or_array_layers: 1,
             },
         );
+        self.upload_mips(x, y, region.width, region.height);
         true
     }
 
@@ -1754,7 +1987,13 @@ impl Renderer {
             CAMERA_OFFSET,
             bytemuck::cast_slice(&camera_vec),
         );
-        let env_rot_vec: [f32; 4] = [m.env_rotation.to_radians(), 0.0, 0.0, 0.0];
+        // y: 1 = draw the sky / HDRI as the backdrop, 0 = neutral gradient.
+        let env_rot_vec: [f32; 4] = [
+            m.env_rotation.to_radians(),
+            if self.show_world_background { 1.0 } else { 0.0 },
+            0.0,
+            0.0,
+        ];
         self.queue.write_buffer(
             &self.uniform_buffer,
             ENV_ROT_OFFSET,
@@ -1835,17 +2074,31 @@ impl Renderer {
                 },
             };
             let anchored = if bo.anchor.is_some() { 1.0 } else { 0.0 };
-            let anchor_vec: [f32; 4] = [anchor.pos.x, anchor.pos.y, anchor.pos.z, anchor.radius];
+            // Without an anchor the shader never reads the anchor position, so
+            // its xy carry a stamp-mode dab's phase origin instead.
+            let anchor_vec: [f32; 4] = if bo.anchor.is_some() {
+                [anchor.pos.x, anchor.pos.y, anchor.pos.z, anchor.radius]
+            } else {
+                [bo.phase_origin[0], bo.phase_origin[1], 0.0, anchor.radius]
+            };
             let anchor_u: [f32; 4] = [anchor.axis_u.x, anchor.axis_u.y, anchor.axis_u.z, anchored];
             // The per-vertex geodesic phase field, when present: write the two
             // floats per vertex into the overlay phase buffer and lift the
             // `phase_active` flag (`overlay_anchor_v.w`) so the shader reads
             // phases instead of the world chord. `None` clears the flag and
             // the fragment stays on the analytical anchor-plane path.
-            let phases = bo.phases.as_deref().unwrap_or(&[]);
+            let phases = bo.phases.as_deref().map_or(&[][..], |v| &v[..]);
             let phase_active = if phases.len() >= 8 {
-                self.queue
-                    .write_buffer(&self.phase_buffer, 0, bytemuck::cast_slice(phases));
+                let mut last = self.uploaded_phases.lock().unwrap_or_else(|e| e.into_inner());
+                let same = match (&bo.phases, last.as_ref()) {
+                    (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+                    _ => false,
+                };
+                if !same {
+                    self.queue
+                        .write_buffer(&self.phase_buffer, 0, bytemuck::cast_slice(phases));
+                    *last = bo.phases.clone();
+                }
                 1.0
             } else {
                 0.0
@@ -2363,6 +2616,8 @@ mod tests {
         let (device, queue) = device_and_queue();
         let mesh = textured_quad([0, 0, 0, 0]);
         let mut renderer = Renderer::new(device.clone(), queue.clone());
+        // This test checks the sky / environment backdrop (Blender's "World" background).
+        renderer.show_world_background = true;
         renderer.set_mesh(&mesh);
         let mut camera = Camera::new(1.0);
         camera.fit(Vec3::ZERO, 1.0);
@@ -2603,6 +2858,8 @@ mod tests {
         };
 
         let mut renderer = Renderer::new(device.clone(), queue.clone());
+        // This test checks the sky / environment backdrop (Blender's "World" background).
+        renderer.show_world_background = true;
         renderer.set_mesh(&mesh);
         let mut camera = Camera::new(1.0);
         camera.fit(Vec3::ZERO, 1.0);
@@ -2662,6 +2919,8 @@ mod tests {
         };
 
         let mut renderer = Renderer::new(device.clone(), queue.clone());
+        // This test checks the sky / environment backdrop (Blender's "World" background).
+        renderer.show_world_background = true;
         renderer.set_mesh(&mesh);
         let mut camera = Camera::new(1.0);
         camera.fit(Vec3::ZERO, 1.0);
@@ -3153,6 +3412,8 @@ mod tests {
 
         let (device, queue) = device_and_queue();
         let mut renderer = Renderer::new(device.clone(), queue.clone());
+        // This test checks the sky / environment backdrop (Blender's "World" background).
+        renderer.show_world_background = true;
         renderer.set_mesh(&mesh);
 
         // Camera framing the sphere front (as in the app), hit dead-center.
@@ -3638,6 +3899,39 @@ mod tests {
     }
 
     #[test]
+    fn mip_chain_reaches_one_texel() {
+        assert_eq!(mip_levels(1, 1), 1);
+        assert_eq!(mip_levels(512, 512), 10);
+        assert_eq!(mip_levels(2048, 512), 12);
+        assert_eq!(mip_levels(3, 5), 3);
+    }
+
+    #[test]
+    fn downsample_ignores_transparent_texels_colour() {
+        // A 2x2 block: one opaque red texel, three erased texels whose stale
+        // RGB is green. The mip texel must stay pure red (never brownish),
+        // with a quarter of the coverage.
+        // Premultiplied first (as uploaded), the stale green vanishes and the
+        // mip is a quarter-covered red that un-premultiplies to pure red.
+        let src = premultiply(&[
+            255, 0, 0, 255, 0, 255, 0, 0, //
+            0, 255, 0, 0, 0, 255, 0, 0,
+        ]);
+        let mut dst = [9u8; 4];
+        downsample_block(&src, 2, 2, &mut dst, 1, (0, 0, 1, 1));
+        assert_eq!(dst, [64, 0, 0, 64]);
+    }
+
+    #[test]
+    fn downsample_block_only_touches_its_block() {
+        let src = vec![200u8; 4 * 4 * 4];
+        let mut dst = vec![0u8; 2 * 2 * 4];
+        downsample_block(&src, 4, 4, &mut dst, 2, (1, 0, 2, 1));
+        assert_eq!(&dst[4..8], &[200, 200, 200, 200]);
+        assert!(dst[..4].iter().chain(&dst[8..]).all(|&v| v == 0));
+    }
+
+    #[test]
     fn brush_overlay_texture_cursor_never_tints_the_back_side() {
         // The cursor mask must never tint the far/back side of the model (nor
         // anything outside the brush footprint). The worst case is a brush
@@ -3716,6 +4010,7 @@ mod tests {
                 flip_y: false,
                 anchor: None,
                 phases: None,
+                phase_origin: [0.0; 2],
             };
             let sig = 10 + shape as u64;
             let (ref_img, _) = render_mesh_with_overlay(
@@ -3843,6 +4138,7 @@ mod tests {
                 flip_y: false,
                 anchor: None,
                 phases: None,
+                phase_origin: [0.0; 2],
             }),
             None,
             None,
@@ -3991,6 +4287,7 @@ mod tests {
                 flip_y: false,
                 anchor: None,
                 phases: None,
+                phase_origin: [0.0; 2],
             }),
             None,
             Some(camera.clone()),
@@ -4142,6 +4439,7 @@ mod tests {
             flip_y: false,
             anchor: None,
             phases: None,
+            phase_origin: [0.0; 2],
         };
         let (base, camera) = render_mesh_with_overlay(&device, &queue, &sphere, None, None, None);
         let (over, camera2) = render_mesh_with_overlay(
@@ -4268,6 +4566,7 @@ mod tests {
             flip_y: false,
             anchor: None,
             phases: None,
+            phase_origin: [0.0; 2],
         };
         let (base, cam) =
             render_mesh_with_overlay(&device, &queue, &sphere, None, None, Some(camera.clone()));

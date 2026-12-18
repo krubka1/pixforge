@@ -10,14 +10,12 @@ fn main() -> eframe::Result {
     let _prog = args.next();
     while let Some(a) = args.next() {
         if a == "--gen-brush-packs" {
-            let dir = args.next().unwrap_or_else(|| {
-                std::env::var_os("PIXFORGE_BRUSHES")
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "brushes".to_string())
-            });
+            // Not ./brushes: the files would load as a second copy of the
+            // built-in tips.
+            let dir = args.next().unwrap_or_else(|| "brush-tips".to_string());
             return match pixforge::generate_ship_pack(std::path::Path::new(&dir)) {
                 Ok(files) => {
-                    println!("regenerated {} brush-pack files in {dir}:", files.len());
+                    println!("wrote {} brush-tip files in {dir}:", files.len());
                     for f in &files {
                         println!("  {}", f.display());
                     }

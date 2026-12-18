@@ -60,6 +60,13 @@ pub struct BrushLibrary {
     pub last_error: Option<String>,
     signature: String,
     last_refresh: Option<Instant>,
+    /// The procedural built-ins, generated once (they never change).
+    builtins: Vec<BrushEntry>,
+    /// Listing fingerprint (path, size, mtime of every brush file) of the
+    /// last load. The periodic rescan only stats the folder; files are
+    /// decoded again only when this changes — re-decoding every brush image
+    /// (and regenerating the built-ins) every 1.5 s stalled the UI.
+    folder_stamp: Option<u64>,
 }
 
 impl BrushLibrary {
@@ -69,11 +76,13 @@ impl BrushLibrary {
         let signature = signature_of(&entries);
         Self {
             folder,
+            builtins: entries.clone(),
             entries,
             selected: None,
             last_error: None,
             signature,
             last_refresh: None,
+            folder_stamp: None,
         }
     }
 
@@ -87,10 +96,27 @@ impl BrushLibrary {
         }
         self.last_refresh = Some(Instant::now());
 
-        let mut entries = builtin_entries();
         let mut paths = Vec::new();
         collect_brush_files(&self.folder, &mut paths);
         paths.sort();
+        let stamp = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            for p in &paths {
+                p.hash(&mut h);
+                if let Ok(md) = std::fs::metadata(p) {
+                    md.len().hash(&mut h);
+                    md.modified().ok().hash(&mut h);
+                }
+            }
+            h.finish()
+        };
+        if self.folder_stamp == Some(stamp) {
+            return;
+        }
+        self.folder_stamp = Some(stamp);
+
+        let mut entries = self.builtins.clone();
 
         let mut error = None;
         for path in paths {
@@ -114,6 +140,7 @@ impl BrushLibrary {
     /// Forces an immediate rescan (used by the panel's Rescan button).
     pub fn force_refresh(&mut self) {
         self.last_refresh = None;
+        self.folder_stamp = None;
         self.refresh();
     }
 
@@ -228,7 +255,7 @@ fn builtin_entries() -> Vec<BrushEntry> {
             path: None,
         });
     }
-    for (name, kind, gen_fn) in texture_generators() {
+    for (name, kind, gen_fn) in tip_generators() {
         entries.push(BrushEntry {
             name: name.to_string(),
             category: BUILTIN_CATEGORY.to_string(),
@@ -240,7 +267,41 @@ fn builtin_entries() -> Vec<BrushEntry> {
     entries
 }
 
-/// The built-in procedural texture brushes, as `(name, kind, generator)`
+/// The built-in brush tips beyond the plain shapes: they decide only *where*
+/// a stroke lands (the stroke's look comes from the colour or the material
+/// being painted). `Stamp` tips are drawn once per dab; `Texture` tips tile
+/// as a pattern along the stroke.
+fn tip_generators() -> Vec<(&'static str, BrushKind, TextureGen)> {
+    vec![
+        ("Chalk", BrushKind::Stamp, chalk_sprite as TextureGen),
+        ("Splotch", BrushKind::Stamp, splotch_sprite),
+        ("Splatter", BrushKind::Stamp, splatter_sprite),
+        ("Stipple", BrushKind::Stamp, stipple_sprite),
+        ("Scratches", BrushKind::Stamp, scratches_sprite),
+        ("Grain", BrushKind::Texture, grain_sprite),
+    ]
+}
+
+/// A tileable greyscale pattern (in the alpha channel) by name, for the
+/// material library: the procedural textures that used to be brushes.
+pub(crate) fn material_pattern(name: &str, size: u32) -> Option<TextureData> {
+    let extra: [(&str, TextureGen); 6] = [
+        ("Canvas", canvas_sprite),
+        ("Concrete", concrete_sprite),
+        ("Grunge", grunge_sprite),
+        ("Pebbled Leather", pebbled_leather_sprite),
+        ("Sand", sand_sprite),
+        ("Stone", stone_sprite),
+    ];
+    texture_generators()
+        .into_iter()
+        .map(|(n, _, g)| (n, g))
+        .chain(extra)
+        .find(|(n, _)| *n == name)
+        .map(|(n, g)| g(size, seed_for(n)))
+}
+
+/// The procedural pattern generators, as `(name, kind, generator)`
 /// triples. Kept as a plain table so both the library and the tests exercise
 /// the identical generators. `BrushKind::Texture` entries tile the sprite as
 /// an aligned pattern; `BrushKind::Stamp` ones are drawn once per dab, so
@@ -367,6 +428,97 @@ fn splotch_sprite(size: u32, seed: u32) -> TextureData {
         // Organic mottle across the blobs so the stamp never reads flat.
         let mottle = fbm_tiled(u, v, 4, 4, seed ^ 0x51EC);
         cov * (0.78 + 0.22 * mottle)
+    })
+}
+
+/// A dry chalk / pastel dab: a disc whose rim is chewed by noise and whose
+/// body breaks up where the "paper tooth" is low.
+fn chalk_sprite(size: u32, seed: u32) -> TextureData {
+    make_sprite(size, size, |x, y| {
+        let (nx, ny) = centered(x, y, size);
+        let (u, v) = (nx * 0.5 + 0.5, ny * 0.5 + 0.5);
+        let d = (nx * nx + ny * ny).sqrt();
+        let rim = fbm_tiled(u, v, 6, 4, seed ^ 0xC4A1) - 0.5;
+        let body = edge(d + rim * 0.35, 0.78, 0.12);
+        let tooth = fbm_tiled(u, v, 24, 3, seed ^ 0x7007);
+        body * ((tooth - 0.28) * 2.2).clamp(0.0, 1.0)
+    })
+}
+
+/// Fine dots scattered across the dab, denser toward the middle.
+fn stipple_sprite(size: u32, seed: u32) -> TextureData {
+    let mut rng = Lcg::new(seed);
+    let dots: Vec<(f32, f32, f32)> = (0..140)
+        .map(|_| {
+            let a = rng.range(0.0, std::f32::consts::TAU);
+            let r = rng.next_f32().sqrt() * 0.86;
+            (a.cos() * r, a.sin() * r, rng.range(0.025, 0.055))
+        })
+        .collect();
+    make_sprite(size, size, |x, y| {
+        let (nx, ny) = centered(x, y, size);
+        dots.iter()
+            .map(|&(cx, cy, r)| {
+                let d = ((nx - cx).powi(2) + (ny - cy).powi(2)).sqrt();
+                edge(d, r, r * 0.5)
+            })
+            .fold(0.0f32, f32::max)
+    })
+}
+
+/// A paint splatter: a few large drops and a spray of droplets around them.
+fn splatter_sprite(size: u32, seed: u32) -> TextureData {
+    let mut rng = Lcg::new(seed);
+    let mut drops: Vec<(f32, f32, f32)> = (0..4)
+        .map(|_| (rng.range(-0.3, 0.3), rng.range(-0.3, 0.3), rng.range(0.14, 0.26)))
+        .collect();
+    for _ in 0..45 {
+        let a = rng.range(0.0, std::f32::consts::TAU);
+        let r = rng.range(0.3, 0.9);
+        drops.push((a.cos() * r, a.sin() * r, rng.range(0.015, 0.06) * (1.1 - r)));
+    }
+    make_sprite(size, size, |x, y| {
+        let (nx, ny) = centered(x, y, size);
+        let (u, v) = (nx * 0.5 + 0.5, ny * 0.5 + 0.5);
+        let wob = (fbm_tiled(u, v, 8, 3, seed ^ 0x5B1A) - 0.5) * 0.08;
+        drops
+            .iter()
+            .map(|&(cx, cy, r)| {
+                let d = ((nx - cx).powi(2) + (ny - cy).powi(2)).sqrt() + wob;
+                edge(d, r, 0.02)
+            })
+            .fold(0.0f32, f32::max)
+    })
+}
+
+/// Thin random scratches crossing the dab, for wear and scuffs.
+fn scratches_sprite(size: u32, seed: u32) -> TextureData {
+    let mut rng = Lcg::new(seed);
+    let lines: Vec<(f32, f32, f32, f32, f32)> = (0..16)
+        .map(|_| {
+            let cx = rng.range(-0.55, 0.55);
+            let cy = rng.range(-0.55, 0.55);
+            let a = rng.range(-0.5, 0.5) + 0.6;
+            let len = rng.range(0.25, 0.7);
+            let (dx, dy) = (a.cos() * len, a.sin() * len);
+            (cx - dx, cy - dy, cx + dx, cy + dy, rng.range(0.006, 0.016))
+        })
+        .collect();
+    make_sprite(size, size, |x, y| {
+        let (nx, ny) = centered(x, y, size);
+        let disc = edge((nx * nx + ny * ny).sqrt(), 0.9, 0.1);
+        let cov = lines
+            .iter()
+            .map(|&(ax, ay, bx, by, w)| {
+                let (vx, vy) = (bx - ax, by - ay);
+                let t = (((nx - ax) * vx + (ny - ay) * vy) / (vx * vx + vy * vy)).clamp(0.0, 1.0);
+                let (px, py) = (ax + vx * t - nx, ay + vy * t - ny);
+                // Thinner toward the ends, like a real scratch.
+                let taper = 1.0 - (2.0 * t - 1.0).abs().powi(3);
+                edge((px * px + py * py).sqrt(), w * taper, w * 0.8)
+            })
+            .fold(0.0f32, f32::max);
+        cov * disc
     })
 }
 
@@ -1146,36 +1298,22 @@ pub fn parse_gbr(bytes: &[u8]) -> Result<TextureData, String> {
 // Shipped pack generation
 // ---------------------------------------------------------------------------
 
-/// Size of the shipped material PNGs. Kept a multiple of 64 so it downscales
-/// cleanly for stamps, but far above the old 64² so large dabs stay crisp.
+/// Size of generated pack PNGs.
 pub const PACK_MATERIAL_SIZE: u32 = 256;
 
-/// Regenerates the shipped brush packs under `root/Material` using the same
-/// deterministic procedural generators as the built-ins. The files are written
-/// fresh every run, so the shipped folder always matches exactly what the code
-/// produces — no hand-edited art to drift.
+/// Writes the procedural brush *tips* as PNG files under `root/Tips`, for
+/// use in other programs or as a starting point for custom brushes. (The
+/// material patterns are no longer shipped as brushes: materials are painted
+/// from the material library.) Files are written fresh every run.
 ///
 /// Returns the list of files it wrote (for logging/tests).
 pub fn generate_ship_pack(root: &std::path::Path) -> Result<Vec<std::path::PathBuf>, String> {
-    let material = root.join("Material");
-    std::fs::create_dir_all(&material)
-        .map_err(|e| format!("create {}: {e}", material.display()))?;
-
-    // Material.png files: white RGB with coverage in alpha, matching the
-    // semantics `brush_sprite` expects (alpha used when present).
-    let materials: Vec<(&'static str, TextureGen)> = vec![
-        ("BrushedMetal", brushed_metal_sprite),
-        ("Canvas", canvas_sprite),
-        ("Concrete", concrete_sprite),
-        ("Grunge", grunge_sprite),
-        ("PebbledLeather", pebbled_leather_sprite),
-        ("Sand", sand_sprite),
-        ("Stone", stone_sprite),
-    ];
+    let dir = root.join("Tips");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let mut written = Vec::new();
-    for (name, gen) in &materials {
+    for (name, _, gen) in tip_generators() {
         let tex = gen(PACK_MATERIAL_SIZE, seed_for(name));
-        let path = material.join(format!("{name}.png"));
+        let path = dir.join(format!("{name}.png"));
         write_material_png(&path, &tex)?;
         written.push(path);
     }
@@ -1286,8 +1424,29 @@ mod tests {
     }
 
     #[test]
-    fn builtin_texture_brushes_are_high_res_deterministic_and_varied() {
+    fn builtin_brushes_are_tips_not_materials() {
+        // Materials (wood, rust, fabrics) are painted from the material
+        // library; the brush list only holds tips.
         let lib = BrushLibrary::new(std::env::temp_dir().join("pixforge_no_such_brushes"));
+        for tip in ["Round", "Chalk", "Splotch", "Splatter", "Stipple", "Scratches", "Grain"] {
+            assert!(lib.entries.iter().any(|e| e.name == tip), "missing tip {tip:?}");
+        }
+        for material in ["Wood", "Rust", "Denim", "Brushed Metal"] {
+            assert!(
+                !lib.entries.iter().any(|e| e.name == material),
+                "{material:?} is a material, not a brush"
+            );
+            assert!(material_pattern(material, 64).is_some(), "{material:?} pattern exists");
+        }
+        for (name, _, gen) in tip_generators().into_iter().filter(|t| t.1 == BrushKind::Stamp) {
+            let t = gen(64, seed_for(name));
+            let (lo, hi) = t.rgba.chunks_exact(4).fold((255u8, 0u8), |(lo, hi), p| (lo.min(p[3]), hi.max(p[3])));
+            assert!(hi > 200 && lo < 30, "{name}: tip should have solid and empty parts ({lo}..{hi})");
+        }
+    }
+
+    #[test]
+    fn builtin_texture_brushes_are_high_res_deterministic_and_varied() {
         for name in [
             "Wood",
             "Brushed Metal",
@@ -1302,11 +1461,7 @@ mod tests {
             "Silk",
             "Velvet",
         ] {
-            let e = lib
-                .entries
-                .iter()
-                .find(|e| e.name == name)
-                .unwrap_or_else(|| panic!("missing built-in brush {name:?}"));
+            let e = Builtin::procedural(name);
             assert_eq!(e.kind, BrushKind::Texture);
             assert_eq!(
                 (e.sprite.width, e.sprite.height),
@@ -1330,8 +1485,8 @@ mod tests {
         }
         // Determinism: the same library seeds the identical sprite bytes, so
         // thumbnails and stamps look the same on every run.
-        let a = lib.entries.iter().find(|e| e.name == "Wood").unwrap();
-        let b = lib.entries.iter().find(|e| e.name == "Wood").unwrap();
+        let a = Builtin::procedural("Wood");
+        let b = Builtin::procedural("Wood");
         assert_eq!(a.sprite.rgba, b.sprite.rgba);
         let c = Builtin::procedural("Brushed Metal");
         let d = Builtin::procedural("Brushed Metal");
@@ -1602,7 +1757,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pixforge_pack_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let files = generate_ship_pack(&dir).expect("generate ship pack");
-        assert_eq!(files.len(), 7, "7 material packs");
+        assert_eq!(files.len(), tip_generators().len(), "one file per tip");
         for path in &files {
             let entry = load_entry(&dir, path)
                 .unwrap_or_else(|e| panic!("pack file {} failed to load: {e}", path.display()));
@@ -1648,11 +1803,7 @@ mod tests {
             );
         }
         // Directory categories become Brush entries with those names.
-        for dir_name in [
-            "Spot", "Stroke", "Spiky", "Grain",
-            // New categories added in the second wave
-            "Material",
-        ] {
+        for dir_name in ["Spot", "Stroke", "Spiky", "Grain"] {
             assert!(
                 lib.entries.iter().any(|e| e.category == dir_name),
                 "expected a further {dir_name} category from ./brushes/{dir_name}"

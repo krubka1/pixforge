@@ -1,8 +1,15 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use egui::{ColorImage, Id, TextureHandle, Ui, WidgetText};
-use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
+use egui::{ColorImage, Id, TextureHandle, Ui};
+use egui_dock::{DockState, NodeIndex};
+
+mod decals;
+mod live;
+mod thumbs;
+mod uvfix;
+mod panels;
+mod shell;
 
 use crate::io::MeshData;
 use crate::render::{Camera, Renderer, ViewportTextures};
@@ -17,10 +24,11 @@ pub enum Panel {
     Brushes,
     Palette,
     Preferences,
+    SmartMaterials,
 }
 
 impl Panel {
-    const ALL: [Panel; 8] = [
+    const ALL: [Panel; 9] = [
         Panel::Viewport,
         Panel::Channels,
         Panel::Texture,
@@ -29,27 +37,54 @@ impl Panel {
         Panel::Brushes,
         Panel::Palette,
         Panel::Preferences,
+        Panel::SmartMaterials,
     ];
+}
 
-    fn title(&self) -> &'static str {
-        match self {
-            Panel::Viewport => "3D Viewport",
-            Panel::Channels => "Material",
-            Panel::Texture => "Texture Editor",
-            Panel::Layers => "Layers",
-            Panel::Lighting => "Lighting",
-            Panel::Brushes => "Brushes",
-            Panel::Palette => "Palette",
-            Panel::Preferences => "Preferences",
+/// What the central workspace shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+enum Workspace {
+    #[default]
+    View3d,
+    Texture2d,
+    Split,
+}
+
+/// Which page the sidebar's property area shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+enum SideTab {
+    // Order is part of the saved layout format: only ever append.
+    Layer,
+    #[default]
+    Tool,
+    Color,
+    Bake,
+}
+
+/// The fixed-region layout: workspace mode, sidebar page and the shelf. Every
+/// field defaults, so older or newer configs always load.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct LayoutMemory {
+    workspace: Workspace,
+    side_tab: SideTab,
+    shelf_open: bool,
+}
+
+impl Default for LayoutMemory {
+    fn default() -> Self {
+        Self {
+            workspace: Workspace::View3d,
+            side_tab: SideTab::Tool,
+            shelf_open: true,
         }
-    }
-
-    fn index(&self) -> usize {
-        Self::ALL.iter().position(|p| p == self).unwrap()
     }
 }
 
 pub struct PixForgeApp {
+    /// Legacy docking layout. No longer drives the UI (the layout is fixed
+    /// regions now), but kept so `ui_layout.msgpack` stays readable by older
+    /// builds and older files keep loading their other settings.
     dock_state: DockState<Panel>,
     core: Core,
 }
@@ -73,6 +108,11 @@ struct Core {
     /// re-uploads the material map (roughness/metallic/emissive/ao) to the GPU
     /// texture separate from the albedo atlas.
     needs_material_upload: bool,
+    /// Texels painted since the last material upload (x0, y0, x1, y1,
+    /// inclusive). Painting only changes this rect of the material, height
+    /// and extras maps, so it is uploaded alone; anything that sets
+    /// `needs_material_upload` still forces the full rebuild.
+    material_region: Option<(u32, u32, u32, u32)>,
     /// Wall clock of the last material/height map GPU upload, used to coalesce
     /// the (expensive) full-atlas recomposites across rapid paint dabs.
     last_material_upload: std::time::Instant,
@@ -126,12 +166,8 @@ struct Core {
         u32,
         glam::Vec3,
         crate::paint::SurfaceUnwrap,
+        std::sync::Arc<Vec<f32>>,
     )>,
-    /// Cached egui texture of the Brushes-panel live preview (the current
-    /// stamp rasterized off-screen: footprint shape, color/opacity, and for
-    /// texture brushes the tiled sprite with its repeat size, rotation and
-    /// flips). Keyed by the brush state that changes the look.
-    settings_preview: Option<(u64, TextureHandle)>,
     /// Cached egui texture of the 2D-canvas cursor / 3D viewport cursor /
     /// T-bar brush icon: the exact stamp the current brush paints (frame
     /// shape + tiled sprite + rotation + flips, tinted, no checkerboard), so
@@ -146,6 +182,11 @@ struct Core {
     /// A previous session left a recovery file; the restore dialog is up and
     /// autosave holds off so it can't overwrite that file first.
     recovery_prompt: bool,
+    /// A model or project named on the command line, opened on the first frame.
+    startup_open: Option<String>,
+    /// Mesh bakes and the smart-material library (not persisted, except the
+    /// user's presets, which are files).
+    smart: SmartState,
     /// Target atlas resolution (longest side) for Resize / Blank (not persisted).
     atlas_res: u32,
     /// Right-click brush menu popped up over the viewport (not persisted).
@@ -173,6 +214,11 @@ struct Core {
     /// stale region invalid; a full rebuild is used then.
     preview_patch: Option<(u32, u32, u32, u32, u32, u32)>,
     show_uv_overlay: bool,
+    /// Texel grid over the 2D texture once zoomed in far enough to see it.
+    show_pixel_grid: bool,
+    /// 2D strokes stay inside the UV island they start on. Off: paint the
+    /// atlas freely, margins included.
+    clip_2d_to_island: bool,
     /// 3D viewport UV checkerboard / grid overlays (shader-driven).
     show_uv_checker_3d: bool,
     show_uv_grid_3d: bool,
@@ -182,6 +228,31 @@ struct Core {
     /// tools only — the Fill tool ignores it, since a fill's region is defined
     /// by colour rather than by UV layout.
     split_lock: bool,
+    /// Dabs only reach what's within the radius along the surface.
+    surface_reach: bool,
+    /// The material strokes paint (`None`: plain colour). Painting a
+    /// material reveals it on its own material layer (see
+    /// `ensure_paint_layer`).
+    paint_material: Option<&'static str>,
+    /// Pattern size for new material layers (1 = the material's default).
+    material_scale: f32,
+    /// Material preview balls for the picker, built on first show.
+    material_thumbs: std::collections::HashMap<&'static str, TextureHandle>,
+    /// Paint, erase and fill edit the active layer's mask instead of its
+    /// paint (only while that layer has a mask; see [`painting_mask`]).
+    edit_mask: bool,
+    /// Mirror 3D strokes across the model's bounding-box centre on X / Y / Z,
+    /// each enabled axis doubling the dabs (all three = 8-way).
+    symmetry: [bool; 3],
+    /// Settings of the "generate mask from bake" panel (transient).
+    mask_gen: MaskGenerator,
+    /// Blender live link: server, linked object, send throttling.
+    live: live::LiveState,
+    layer_thumbs: thumbs::LayerThumbs,
+    uv: uvfix::UvState,
+    decals: decals::DecalState,
+    /// Preset of the last texture-set export (transient).
+    export_preset: crate::export::ExportPreset,
     /// Bucket-fill tolerance: the maximum normalized 0..1 RGBA distance a
     /// texel may sit from the clicked colour and still be flooded. Non-zero so
     /// anti-aliased edges and gently shaded areas fill as one region instead
@@ -189,18 +260,6 @@ struct Core {
     fill_tolerance: f32,
     /// Show the in-viewport vertical tool strip (its translucent T-bar).
     show_tool_strip: bool,
-    /// Slide-in/out animation progress of the T-bar: 0 = fully hidden off the
-    /// left edge, 1 = fully visible (transient, not persisted).
-    tool_strip_anim: f32,
-    /// Show the Texture preview's in-panel brush picker (a second tool strip,
-    /// just like the 3D viewport's T-bar) — but toggled per-panel with T.
-    show_brush_picker: bool,
-    /// Slide-in/out animation progress of the 2D brush picker (0..1).
-    brush_picker_anim: f32,
-    /// Keep the 3D viewport's horizontal overlay bar (UV checker / grid
-    /// toggles) visible at the top-right. The bar is only ever shown while
-    /// this is set — never on hover. Transient.
-    show_vp_overlay_bar: bool,
     /// UI chrome theme, chosen in Preferences (persisted).
     theme_pref: ThemePref,
     /// Category open in the Preferences panel (transient).
@@ -229,7 +288,150 @@ struct Core {
     canvas2d: Canvas2D,
     /// Camera view to restore on the first frame (from a previous session).
     restore_view: Option<(glam::Vec3, glam::Vec3, f32, bool)>,
+    /// Fixed-region UI layout (workspace mode, sidebar page, shelf), persisted.
+    layout: LayoutMemory,
+    /// Preferences window open (transient).
+    prefs_open: bool,
+    /// "New blank canvas" confirmation is up (transient).
+    confirm_blank: bool,
+    /// Secondary brush color; the Swap Colors shortcut (X) trades it with the
+    /// primary (persisted).
+    secondary_color: [u8; 4],
+    /// Brush shelf search text (transient).
+    brush_search: String,
+    /// File name of the open model or project, shown in the menu bar.
+    doc_name: Option<String>,
+    /// A file dialog / app-level action requested from inside a panel; run
+    /// after the frame's panels are drawn.
+    command: Option<shell::AppCommand>,
+    /// Where the open project was last saved/opened, so Save writes in place
+    /// (Save As always asks). `None` for a freshly imported model.
+    project_path: Option<String>,
     status: String,
+}
+
+/// The smart-mask generator: one baked source through a levels ramp, broken
+/// up by world-space noise — a single smart-material term applied to a mask.
+#[derive(Clone, Copy)]
+struct MaskGenerator {
+    term: crate::smart::MaskTerm,
+    breakup: crate::smart::Breakup,
+}
+
+impl Default for MaskGenerator {
+    fn default() -> Self {
+        Self {
+            term: crate::smart::MaskTerm::new(crate::smart::MaskSource::Edges, 0.1, 0.5),
+            breakup: crate::smart::Breakup::default(),
+        }
+    }
+}
+
+/// Makes the active layer the right target for a stroke that is about to
+/// start: with a material chosen, that material's layer (made on demand,
+/// above the active one) with its mask targeted, so the stroke reveals the
+/// material; with plain colour, never a material layer (its paint is the
+/// material's own colours), so a fresh paint layer is added above it.
+fn ensure_paint_layer(core: &mut Core) {
+    let res = core.atlas_res;
+    let Some(mesh) = core.mesh.as_mut() else {
+        return;
+    };
+    let active = mesh.active_layer.min(mesh.layers.len().saturating_sub(1));
+    let active_material = mesh
+        .layers
+        .get(active)
+        .and_then(|l| l.pattern.as_ref().filter(|_| l.mask.is_some()))
+        .map(|p| p.material.clone());
+    let (w, h) = mesh
+        .layers
+        .first()
+        .map_or((res, res), |l| (l.texture.width, l.texture.height));
+    let at = if mesh.layers.is_empty() { 0 } else { active + 1 };
+    match core.paint_material.and_then(crate::materials::find) {
+        Some(mat) => {
+            if active_material.as_deref() == Some(mat.name) {
+                core.edit_mask = true;
+                return;
+            }
+            core.history.record(snapshot_of(mesh));
+            let layer = mat.bake_layer(mesh, w, h, core.material_scale);
+            mesh.layers.insert(at, layer);
+            mesh.active_layer = at;
+            core.edit_mask = true;
+            core.status = format!("Added a {} layer: your strokes reveal it", mat.name);
+        }
+        None => {
+            if active_material.is_none() {
+                return;
+            }
+            core.history.record(snapshot_of(mesh));
+            let name = format!("Layer {}", mesh.layers.len() + 1);
+            mesh.layers.insert(at, crate::io::Layer::blank(name.clone(), w, h, [0, 0, 0, 0]));
+            mesh.active_layer = at;
+            core.edit_mask = false;
+            core.status = format!("Added {name} for colour paint (material layers hold only their material)");
+        }
+    }
+    core.stroke = None;
+    core.stroke_2d = None;
+    core.needs_texture_upload = true;
+    core.needs_material_upload = true;
+    core.preview_gen += 1;
+}
+
+/// Whether paint tools currently target the active layer's mask.
+fn painting_mask(core: &Core) -> bool {
+    core.edit_mask
+        && core
+            .mesh
+            .as_ref()
+            .and_then(|m| m.layers.get(m.active_layer))
+            .is_some_and(|l| l.mask.is_some())
+}
+
+/// Runs a paint call with the active layer's mask swapped into its paint slot
+/// when `mask` is set, so the stamp, fill and seam-dilation code edits the
+/// mask unchanged. The swap is two pointer moves and is always undone before
+/// returning, so undo snapshots and compositing never see it.
+fn on_paint_target<R>(mesh: &mut MeshData, mask: bool, f: impl FnOnce(&mut MeshData) -> R) -> R {
+    let li = mesh.active_layer;
+    let swapped = mask
+        && mesh
+            .layers
+            .get_mut(li)
+            .is_some_and(|l| l.swap_mask_with_texture());
+    let out = f(mesh);
+    if swapped {
+        mesh.layers[li].swap_mask_with_texture();
+    }
+    out
+}
+
+/// White at full alpha: what paint lays into a mask (reveal). Erase hides.
+const MASK_PAINT: [u8; 4] = [255, 255, 255, 255];
+
+/// Every mirror image of a ray across the planes through `center` picked by
+/// `axes`, excluding the identity: one axis gives 1 extra ray, all three 7.
+fn mirrored_rays(
+    axes: [bool; 3],
+    center: glam::Vec3,
+    origin: glam::Vec3,
+    dir: glam::Vec3,
+) -> Vec<(glam::Vec3, glam::Vec3)> {
+    let mut out = Vec::new();
+    for bits in 1u8..8 {
+        if (0..3).any(|a| bits & (1 << a) != 0 && !axes[a]) {
+            continue;
+        }
+        let m = glam::Vec3::new(
+            if bits & 1 != 0 { -1.0 } else { 1.0 },
+            if bits & 2 != 0 { -1.0 } else { 1.0 },
+            if bits & 4 != 0 { -1.0 } else { 1.0 },
+        );
+        out.push((center + (origin - center) * m, dir * m));
+    }
+    out
 }
 
 /// Brush stroke in progress. Dabs are spaced a fixed number of screen pixels
@@ -274,6 +476,9 @@ struct StrokeState {
     /// the world-uniform tile without the fold/chord collapse, and the cursor
     /// overlay previews the very same field.
     unwrap: Option<crate::paint::SurfaceUnwrap>,
+    /// `unwrap`'s per-vertex GPU phase buffer for the cursor, built on first
+    /// use and shared (the renderer skips re-uploading the same buffer).
+    unwrap_upload: Option<std::sync::Arc<Vec<f32>>>,
     /// UV island the stroke is locked to, captured on the press
     /// ([`crate::paint::IslandMask`]). The 2D editor stamps in texture space
     /// with no 3D raycast to isolate the part, so without this a dab is a disc
@@ -302,6 +507,8 @@ struct Canvas2D {
     zoom: f32,
     /// Re-fit to the panel on the next frame (set after load/resize/blank).
     needs_fit: bool,
+    /// A Space + left-drag pan is in progress.
+    space_panning: bool,
 }
 
 impl Default for Canvas2D {
@@ -310,6 +517,7 @@ impl Default for Canvas2D {
             center: egui::Vec2::ZERO,
             zoom: 1.0,
             needs_fit: true,
+            space_panning: false,
         }
     }
 }
@@ -333,6 +541,10 @@ struct LayerSnapshot {
     specular_ior: f32,
     emissive_color: [f32; 3],
     texture: crate::io::TextureData,
+    mask: Option<crate::io::TextureData>,
+    mask_enabled: bool,
+    decal: Option<crate::decal::Decal>,
+    pattern: Option<std::sync::Arc<crate::io::LayerPattern>>,
 }
 
 /// Byte cost of one snapshot's worth of layer *properties* (names, scalars,
@@ -360,7 +572,9 @@ impl LayerStackSnapshot {
     fn footprint_bytes(&self) -> u64 {
         let mut total = 0u64;
         for l in &self.layers {
-            total += l.texture.width as u64 * l.texture.height as u64 * 4 + LAYER_SNAP_OVERHEAD;
+            total += l.texture.rgba.len() as u64
+                + l.mask.as_ref().map_or(0, |m| m.rgba.len() as u64)
+                + LAYER_SNAP_OVERHEAD;
         }
         total
     }
@@ -372,6 +586,82 @@ impl LayerStackSnapshot {
 /// retained layers' total atlas bytes exceed [`UNDO_MEM_BUDGET`], the oldest
 /// snapshots are dropped (keeping at least the one most recent so a single
 /// huge texture can't leave the user with no undo at all).
+struct SmartState {
+    settings: crate::bake::BakeSettings,
+    /// The finished bake of the current mesh's geometry.
+    maps: Option<Arc<crate::bake::BakedMaps>>,
+    job: Option<BakeJob>,
+    /// Built-ins first, then the user's presets.
+    library: Vec<crate::smart::SmartMaterial>,
+    selected: usize,
+    /// Working copy of the selected material: edits stay here until applied
+    /// or saved, and reselecting reloads it from the library.
+    draft: crate::smart::SmartMaterial,
+    save_name: String,
+    preview_map: crate::bake::BakedMap,
+    /// Thumbnail of `preview_map`, keyed by the map it shows and the bake it
+    /// came from.
+    preview: Option<(crate::bake::BakedMap, usize, TextureHandle)>,
+    /// Armed delete of the selected user preset (the button reads "Confirm?").
+    confirm_delete: bool,
+}
+
+struct BakeJob {
+    handle: std::thread::JoinHandle<Option<crate::bake::BakedMaps>>,
+    progress: Arc<crate::bake::BakeProgress>,
+    /// Apply the draft once the bake lands ("Bake & Apply").
+    apply_after: bool,
+}
+
+impl SmartState {
+    fn new() -> Self {
+        let library = smart_library();
+        let draft = library[0].clone();
+        Self {
+            settings: crate::bake::BakeSettings::default(),
+            maps: None,
+            job: None,
+            save_name: draft.name.clone(),
+            library,
+            selected: 0,
+            draft,
+            preview_map: crate::bake::BakedMap::Ao,
+            preview: None,
+            confirm_delete: false,
+        }
+    }
+
+    /// Drops the bake (and any bake in flight) when the geometry it was made
+    /// from goes away.
+    fn invalidate(&mut self) {
+        if let Some(job) = self.job.take() {
+            // The worker exits at its next row; nothing waits for it.
+            job.progress.cancel();
+        }
+        self.maps = None;
+        self.preview = None;
+    }
+
+    fn select(&mut self, i: usize) {
+        if let Some(m) = self.library.get(i) {
+            self.selected = i;
+            self.draft = m.clone();
+            self.save_name = m.name.clone();
+            self.confirm_delete = false;
+        }
+    }
+}
+
+fn smart_presets_dir() -> std::path::PathBuf {
+    crate::smart::user_dir(&user_config_dir())
+}
+
+fn smart_library() -> Vec<crate::smart::SmartMaterial> {
+    let mut lib = crate::smart::builtin_materials();
+    lib.extend(crate::smart::load_user_materials(&smart_presets_dir()));
+    lib
+}
+
 struct EditHistory {
     undo: Vec<LayerStackSnapshot>,
     redo: Vec<LayerStackSnapshot>,
@@ -477,6 +767,10 @@ fn snapshot_of(mesh: &MeshData) -> LayerStackSnapshot {
                 specular_ior: l.specular_ior,
                 emissive_color: l.emissive_color,
                 texture: l.texture.clone(),
+                mask: l.mask.clone(),
+                mask_enabled: l.mask_enabled,
+                decal: l.decal.clone(),
+                pattern: l.pattern.clone(),
             })
             .collect(),
         active_layer: mesh.active_layer,
@@ -524,6 +818,20 @@ struct UiMemory {
     /// Remappable shortcut layout. Defaults on older configs.
     #[serde(default, deserialize_with = "shortcuts_or_default")]
     shortcuts: Shortcuts,
+    /// Fixed-region layout. Defaults on configs from the docking-UI era.
+    #[serde(default)]
+    layout: LayoutMemory,
+    #[serde(default)]
+    secondary_color: Option<[u8; 4]>,
+    /// Library brush last picked, as (name, category), so a texture brush
+    /// comes back with its texture instead of as an empty shape.
+    #[serde(default)]
+    brush_entry: Option<(String, String)>,
+    /// `None` on configs that predate the setting: on.
+    #[serde(default)]
+    show_pixel_grid: Option<bool>,
+    #[serde(default)]
+    clip_2d_to_island: Option<bool>,
 }
 
 /// Decode `Shortcuts`, falling back to the stock defaults if the stored blob
@@ -571,15 +879,17 @@ enum PrefsTab {
     Shortcuts,
 }
 
-pub const ACCENT: egui::Color32 = egui::Color32::from_rgb(82, 158, 228);
-pub const ACCENT_HOVER: egui::Color32 = egui::Color32::from_rgb(110, 180, 244);
-pub const ACCENT_DIM: egui::Color32 = egui::Color32::from_rgb(52, 108, 162);
+/// The one accent: a calm blue for selection and the primary action. Neutral
+/// greys carry everything else, so painted colours are the loudest thing on
+/// screen.
+pub const ACCENT: egui::Color32 = egui::Color32::from_rgb(86, 140, 228);
+pub const ACCENT_DIM: egui::Color32 = egui::Color32::from_rgb(62, 104, 176);
+/// Text and icons drawn on the accent.
+pub const ON_ACCENT: egui::Color32 = egui::Color32::WHITE;
 
 /// Shared corner radii so every panel, card and pill agrees.
 pub const RADIUS_CARD: u8 = 6;
 pub const RADIUS_CONTROL: u8 = 5;
-pub const RADIUS_CHIP: u8 = 4;
-pub const RADIUS_PILL: u8 = 10;
 
 /// Theme-aware colors for the app's custom-painted "chrome" — the toolbar,
 /// viewport overlays, tool strip, layer cards and canvases. egui's stock
@@ -590,7 +900,6 @@ pub const RADIUS_PILL: u8 = 10;
 pub struct UiPalette {
     pub dark: bool,
     /// Toolbar / menu frame background and its text.
-    pub chrome: egui::Color32,
     pub chrome_text: egui::Color32,
     pub chrome_text_weak: egui::Color32,
     /// Panel list cards (layers, brush grid, palette).
@@ -602,20 +911,29 @@ pub struct UiPalette {
     pub well: egui::Color32,
     pub well_border: egui::Color32,
     /// Translucent floating chrome over the viewport.
-    pub overlay: egui::Color32,
-    pub overlay_border: egui::Color32,
-    pub overlay_text: egui::Color32,
     /// Tool-strip buttons.
-    pub control: egui::Color32,
-    pub control_hover: egui::Color32,
-    pub control_border: egui::Color32,
-    pub control_text: egui::Color32,
     pub warn: egui::Color32,
     pub checker_a: egui::Color32,
     pub checker_b: egui::Color32,
     pub axis_x: egui::Color32,
     pub axis_y: egui::Color32,
     pub axis_z: egui::Color32,
+    /// Window background showing through the gaps between areas.
+    pub gap: egui::Color32,
+    /// Area body (properties, layers, rails) and area headers.
+    pub area: egui::Color32,
+    pub header: egui::Color32,
+    /// Collapsible panels inside an area.
+    pub panel: egui::Color32,
+    pub panel_header_hover: egui::Color32,
+    /// Number fields / buttons, and a field's value fill.
+    pub field: egui::Color32,
+    pub field_hover: egui::Color32,
+    pub field_fill: egui::Color32,
+    /// A selected row, tab or tile: lifted warm grey (the accent marks it).
+    pub selected: egui::Color32,
+    /// Faint accent wash behind a field's value.
+    pub value_wash: egui::Color32,
 }
 
 impl UiPalette {
@@ -627,33 +945,35 @@ impl UiPalette {
         if dark {
             Self {
                 dark,
-                chrome: egui::Color32::from_rgb(22, 24, 28),
-                chrome_text: egui::Color32::from_rgb(214, 218, 226),
-                chrome_text_weak: egui::Color32::from_rgb(146, 151, 161),
-                card: egui::Color32::from_rgb(30, 32, 37),
-                card_active: egui::Color32::from_rgb(42, 45, 52),
-                card_border: egui::Color32::from_rgb(42, 45, 52),
-                card_border_active: egui::Color32::from_rgb(76, 84, 96),
-                well: egui::Color32::from_rgb(18, 19, 23),
-                well_border: egui::Color32::from_rgb(52, 56, 64),
-                overlay: egui::Color32::from_rgba_unmultiplied(16, 18, 23, 205),
-                overlay_border: egui::Color32::from_white_alpha(26),
-                overlay_text: egui::Color32::from_rgb(228, 231, 237),
-                control: egui::Color32::from_rgb(36, 39, 45),
-                control_hover: egui::Color32::from_rgb(52, 56, 64),
-                control_border: egui::Color32::from_rgb(56, 60, 68),
-                control_text: egui::Color32::from_rgb(230, 233, 239),
-                warn: egui::Color32::from_rgb(233, 169, 98),
-                checker_a: egui::Color32::from_gray(96),
-                checker_b: egui::Color32::from_gray(80),
-                axis_x: egui::Color32::from_rgb(255, 82, 96),
-                axis_y: egui::Color32::from_rgb(112, 232, 112),
-                axis_z: egui::Color32::from_rgb(92, 158, 255),
+                // Neutral graphite: no tint, so painted colours read true.
+                chrome_text: egui::Color32::from_rgb(226, 226, 228),
+                chrome_text_weak: egui::Color32::from_rgb(148, 148, 154),
+                card: egui::Color32::from_rgb(40, 40, 43),
+                card_active: egui::Color32::from_rgb(52, 55, 62),
+                card_border: egui::Color32::from_rgb(52, 52, 56),
+                card_border_active: ACCENT,
+                well: egui::Color32::from_rgb(24, 24, 26),
+                well_border: egui::Color32::from_rgb(48, 48, 52),
+                warn: egui::Color32::from_rgb(232, 160, 72),
+                checker_a: egui::Color32::from_gray(92),
+                checker_b: egui::Color32::from_gray(76),
+                axis_x: egui::Color32::from_rgb(232, 72, 84),
+                axis_y: egui::Color32::from_rgb(120, 196, 72),
+                axis_z: egui::Color32::from_rgb(72, 136, 232),
+                gap: egui::Color32::from_rgb(22, 22, 24),
+                area: egui::Color32::from_rgb(33, 33, 36),
+                header: egui::Color32::from_rgb(33, 33, 36),
+                panel: egui::Color32::from_rgb(33, 33, 36),
+                panel_header_hover: egui::Color32::from_rgb(41, 41, 45),
+                field: egui::Color32::from_rgb(45, 45, 49),
+                field_hover: egui::Color32::from_rgb(54, 54, 59),
+                field_fill: ACCENT,
+                selected: egui::Color32::from_rgb(56, 58, 65),
+                value_wash: egui::Color32::from_rgb(68, 70, 78),
             }
         } else {
             Self {
                 dark,
-                chrome: egui::Color32::from_rgb(230, 232, 237),
                 chrome_text: egui::Color32::from_rgb(38, 42, 50),
                 chrome_text_weak: egui::Color32::from_rgb(104, 110, 121),
                 card: egui::Color32::from_rgb(237, 239, 243),
@@ -662,67 +982,25 @@ impl UiPalette {
                 card_border_active: egui::Color32::from_rgb(150, 178, 205),
                 well: egui::Color32::from_rgb(198, 202, 210),
                 well_border: egui::Color32::from_rgb(172, 177, 187),
-                overlay: egui::Color32::from_rgba_unmultiplied(248, 249, 252, 232),
-                overlay_border: egui::Color32::from_black_alpha(28),
-                overlay_text: egui::Color32::from_rgb(40, 44, 52),
-                control: egui::Color32::from_rgb(224, 227, 233),
-                control_hover: egui::Color32::from_rgb(206, 212, 221),
-                control_border: egui::Color32::from_rgb(196, 201, 210),
-                control_text: egui::Color32::from_rgb(38, 42, 50),
                 warn: egui::Color32::from_rgb(176, 112, 32),
                 checker_a: egui::Color32::from_gray(211),
                 checker_b: egui::Color32::from_gray(190),
                 axis_x: egui::Color32::from_rgb(214, 54, 72),
                 axis_y: egui::Color32::from_rgb(54, 170, 74),
                 axis_z: egui::Color32::from_rgb(52, 116, 214),
+                gap: egui::Color32::from_gray(150),
+                area: egui::Color32::from_gray(214),
+                header: egui::Color32::from_gray(200),
+                panel: egui::Color32::from_gray(224),
+                panel_header_hover: egui::Color32::from_gray(196),
+                field: egui::Color32::from_gray(245),
+                field_hover: egui::Color32::from_gray(255),
+                field_fill: ACCENT_DIM,
+                selected: egui::Color32::from_rgb(210, 220, 236),
+                value_wash: egui::Color32::from_rgb(214, 220, 232),
             }
         }
     }
-}
-
-/// A small accent tick followed by a bold label — the one heading style used
-/// at the top of every panel, so panels share a visual rhythm.
-fn panel_heading(ui: &mut Ui, text: &str) {
-    let pal = UiPalette::of(ui);
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(3.0, 15.0), egui::Sense::hover());
-        ui.painter().rect_filled(rect, RADIUS_CHIP, ACCENT);
-        ui.add_space(2.0);
-        ui.label(
-            egui::RichText::new(text)
-                .size(13.0)
-                .strong()
-                .color(pal.chrome_text),
-        );
-    });
-}
-
-/// A full-width rule with the label centred on it — used to divide shortcut
-/// categories in the Preferences panel, where a plain text sub-heading would
-/// read as another row.
-fn ruled_heading(ui: &mut Ui, text: &str) {
-    let pal = UiPalette::of(ui);
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        let (rect, _) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
-        let mid = rect.center();
-        ui.painter().hline(
-            rect.left()..=mid.x - 30.0,
-            mid.y,
-            egui::Stroke::new(1.0, pal.card_border),
-        );
-        ui.colored_label(
-            pal.chrome_text_weak,
-            egui::RichText::new(text).size(10.5).strong(),
-        );
-        ui.painter().hline(
-            mid.x + 30.0..=rect.right(),
-            mid.y,
-            egui::Stroke::new(1.0, pal.card_border),
-        );
-    });
-    ui.add_space(4.0);
 }
 
 fn dark_shadows(dark: bool) -> (egui::epaint::Shadow, egui::epaint::Shadow) {
@@ -761,52 +1039,102 @@ fn dark_shadows(dark: bool) -> (egui::epaint::Shadow, egui::epaint::Shadow) {
 }
 
 pub fn blender_dark_visuals() -> egui::Visuals {
+    // The studio palette for stock egui widgets (combo boxes, menus,
+    // tooltips, text boxes, scroll bars) so they match the custom ones.
     let mut v = egui::Visuals::dark();
-    v.panel_fill = egui::Color32::from_rgb(31, 33, 37);
-    v.window_fill = egui::Color32::from_rgb(24, 26, 30);
-    v.faint_bg_color = egui::Color32::from_rgb(37, 39, 44);
-    v.extreme_bg_color = egui::Color32::from_rgb(15, 16, 19);
-    v.code_bg_color = egui::Color32::from_rgb(23, 24, 28);
+    let pal = UiPalette::for_dark(true);
+    let rgb = egui::Color32::from_rgb;
+    let r = egui::CornerRadius::same(RADIUS_CONTROL);
+    v.panel_fill = pal.area;
+    v.window_fill = rgb(38, 38, 42); // menus, tooltips, dialogs
+    v.faint_bg_color = pal.card;
+    v.extreme_bg_color = pal.well; // text fields
+    v.code_bg_color = pal.well;
+    v.hyperlink_color = ACCENT;
+    v.warn_fg_color = pal.warn;
 
-    v.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(34, 36, 41);
-    v.widgets.noninteractive.weak_bg_fill = egui::Color32::from_rgb(30, 32, 36);
-    v.widgets.noninteractive.bg_stroke =
-        egui::Stroke::new(1.0, egui::Color32::from_rgb(46, 48, 54));
-    v.widgets.noninteractive.fg_stroke =
-        egui::Stroke::new(1.0, egui::Color32::from_rgb(176, 179, 187));
-    v.widgets.noninteractive.corner_radius = egui::CornerRadius::same(RADIUS_CONTROL);
+    v.widgets.noninteractive.bg_fill = pal.area;
+    v.widgets.noninteractive.weak_bg_fill = pal.area;
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, rgb(48, 48, 52)); // separators
+    v.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, pal.chrome_text);
+    v.widgets.noninteractive.corner_radius = r;
 
-    v.widgets.inactive.bg_fill = egui::Color32::from_rgb(47, 50, 57);
-    v.widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(40, 42, 48);
-    v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(57, 61, 69));
-    v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(219, 222, 230));
-    v.widgets.inactive.corner_radius = egui::CornerRadius::same(RADIUS_CONTROL);
+    // bg_fill: checkbox boxes, slider rails, scroll handles;
+    // weak_bg_fill: button / combo backgrounds.
+    v.widgets.inactive.bg_fill = pal.field;
+    v.widgets.inactive.weak_bg_fill = pal.field;
+    v.widgets.inactive.bg_stroke = egui::Stroke::NONE;
+    v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, pal.chrome_text);
+    v.widgets.inactive.corner_radius = r;
 
-    v.widgets.hovered.bg_fill = egui::Color32::from_rgb(62, 66, 74);
-    v.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(55, 59, 66);
-    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(82, 88, 99));
-    v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
-    v.widgets.hovered.corner_radius = egui::CornerRadius::same(RADIUS_CONTROL);
+    v.widgets.hovered.bg_fill = pal.field_hover;
+    v.widgets.hovered.weak_bg_fill = pal.field_hover;
+    v.widgets.hovered.bg_stroke = egui::Stroke::NONE;
+    v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, rgb(246, 246, 248));
+    v.widgets.hovered.corner_radius = r;
+    v.widgets.hovered.expansion = 0.0;
 
-    v.widgets.active.bg_fill = ACCENT;
-    v.widgets.active.weak_bg_fill = ACCENT_DIM;
-    v.widgets.active.bg_stroke = egui::Stroke::new(1.0, ACCENT);
-    v.widgets.active.fg_stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
-    v.widgets.active.corner_radius = egui::CornerRadius::same(RADIUS_CONTROL);
+    v.widgets.active.bg_fill = pal.selected;
+    v.widgets.active.weak_bg_fill = pal.selected;
+    v.widgets.active.bg_stroke = egui::Stroke::NONE;
+    v.widgets.active.fg_stroke = egui::Stroke::new(1.0, rgb(246, 246, 248));
+    v.widgets.active.corner_radius = r;
+    v.widgets.active.expansion = 0.0;
 
-    v.widgets.open.bg_fill = egui::Color32::from_rgb(41, 44, 50);
-    v.widgets.open.corner_radius = egui::CornerRadius::same(RADIUS_CONTROL);
+    v.widgets.open.bg_fill = pal.selected;
+    v.widgets.open.weak_bg_fill = pal.selected;
+    v.widgets.open.bg_stroke = egui::Stroke::NONE;
+    v.widgets.open.fg_stroke = egui::Stroke::new(1.0, rgb(246, 246, 248));
+    v.widgets.open.corner_radius = r;
 
-    v.selection.bg_fill = ACCENT;
+    v.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(86, 140, 228, 110);
     v.selection.stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
 
-    v.window_corner_radius = egui::CornerRadius::same(RADIUS_CARD);
-    v.menu_corner_radius = egui::CornerRadius::same(RADIUS_CARD);
-    v.window_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(46, 49, 56));
-    v.text_cursor.stroke = egui::Stroke::new(2.0, ACCENT);
-    (v.window_shadow, v.popup_shadow) = dark_shadows(true);
-
+    v.window_corner_radius = egui::CornerRadius::same(8);
+    v.menu_corner_radius = egui::CornerRadius::same(6);
+    v.window_stroke = egui::Stroke::new(1.0, rgb(54, 54, 58));
+    v.text_cursor.stroke = egui::Stroke::new(1.5, ACCENT);
+    v.popup_shadow = egui::epaint::Shadow {
+        offset: [0, 8],
+        blur: 24,
+        spread: 0,
+        color: egui::Color32::from_black_alpha(140),
+    };
+    v.window_shadow = egui::epaint::Shadow {
+        offset: [0, 14],
+        blur: 40,
+        spread: 0,
+        color: egui::Color32::from_black_alpha(160),
+    };
     v
+}
+
+/// Blender's menu look for every dropdown menu (menu bar, "…" menus):
+/// transparent items that highlight in the accent blue with white text,
+/// 20px rows, a little side padding.
+pub fn blender_menu_style(style: &mut egui::Style) {
+    let dark = style.visuals.dark_mode;
+    let hover = if dark {
+        egui::Color32::from_rgb(56, 58, 65)
+    } else {
+        egui::Color32::from_rgb(210, 220, 236)
+    };
+    style.spacing.button_padding = egui::vec2(12.0, 4.0);
+    style.spacing.item_spacing.y = 1.0;
+    style.spacing.interact_size.y = 24.0;
+    style.spacing.menu_margin = egui::Margin::same(6);
+    for w in [
+        &mut style.visuals.widgets.inactive,
+        &mut style.visuals.widgets.hovered,
+        &mut style.visuals.widgets.active,
+        &mut style.visuals.widgets.open,
+    ] {
+        w.bg_stroke = egui::Stroke::NONE;
+        w.corner_radius = egui::CornerRadius::same(5);
+    }
+    style.visuals.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+    style.visuals.widgets.hovered.weak_bg_fill = hover;
+    style.visuals.widgets.open.weak_bg_fill = hover;
 }
 
 pub fn blender_light_visuals() -> egui::Visuals {
@@ -840,14 +1168,14 @@ pub fn blender_light_visuals() -> egui::Visuals {
     v.widgets.active.bg_fill = ACCENT_DIM;
     v.widgets.active.weak_bg_fill = ACCENT_DIM;
     v.widgets.active.bg_stroke = egui::Stroke::new(1.0, ACCENT_DIM);
-    v.widgets.active.fg_stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
+    v.widgets.active.fg_stroke = egui::Stroke::new(1.0, ON_ACCENT);
     v.widgets.active.corner_radius = egui::CornerRadius::same(RADIUS_CONTROL);
 
     v.widgets.open.bg_fill = egui::Color32::from_rgb(233, 235, 240);
     v.widgets.open.corner_radius = egui::CornerRadius::same(RADIUS_CONTROL);
 
-    v.selection.bg_fill = ACCENT;
-    v.selection.stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
+    v.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(86, 140, 228, 90);
+    v.selection.stroke = egui::Stroke::new(1.0, egui::Color32::BLACK);
 
     v.window_corner_radius = egui::CornerRadius::same(RADIUS_CARD);
     v.menu_corner_radius = egui::CornerRadius::same(RADIUS_CARD);
@@ -856,6 +1184,48 @@ pub fn blender_light_visuals() -> egui::Visuals {
     (v.window_shadow, v.popup_shadow) = dark_shadows(false);
 
     v
+}
+
+/// UI typeface: Noto Sans (SIL OFL 1.1, `assets/fonts/NotoSans-OFL.txt`) in
+/// front of egui's defaults, which stay as fallbacks for symbols and emoji.
+fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let font = |bytes: &'static [u8]| std::sync::Arc::new(egui::FontData::from_static(bytes));
+    fonts.font_data.insert(
+        "noto_sans".to_owned(),
+        font(include_bytes!("../assets/fonts/NotoSans-Regular.ttf")),
+    );
+    // Static instances cut from Inter 4 (SIL OFL 1.1): the text cut at a
+    // slightly heavier 450 weight, which holds up light-on-dark at small
+    // sizes, and the tighter Display cut in SemiBold for titles.
+    fonts.font_data.insert(
+        "inter_text".to_owned(),
+        font(include_bytes!("../assets/fonts/Inter-Text.ttf")),
+    );
+    fonts.font_data.insert(
+        "inter_display".to_owned(),
+        font(include_bytes!("../assets/fonts/Inter-DisplaySemiBold.ttf")),
+    );
+    if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+        family.insert(0, "noto_sans".to_owned());
+        family.insert(0, "inter_text".to_owned());
+    }
+    let mut display = vec!["inter_display".to_owned(), "inter_text".to_owned(), "noto_sans".to_owned()];
+    if let Some(rest) = fonts.families.get(&egui::FontFamily::Proportional) {
+        display.extend(rest.iter().filter(|f| !display.contains(f)).cloned().collect::<Vec<_>>());
+    }
+    fonts
+        .families
+        .insert(egui::FontFamily::Name(DISPLAY_FONT.into()), display);
+    ctx.set_fonts(fonts);
+}
+
+/// Font family name of the title face (Inter Display SemiBold).
+pub const DISPLAY_FONT: &str = "display";
+
+/// A title-face font id.
+pub fn display_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(DISPLAY_FONT.into()))
 }
 
 fn apply_theme(ctx: &egui::Context, pref: ThemePref) {
@@ -869,13 +1239,28 @@ fn apply_theme(ctx: &egui::Context, pref: ThemePref) {
         // One spacing scale for the whole app: comfortable hit targets, a
         // uniform gutter, and a consistent default slider width (panels may
         // narrow it). Kept compact so selection highlights fit inside cards.
-        style.spacing.item_spacing = egui::vec2(8.0, 4.0);
-        style.spacing.button_padding = egui::vec2(8.0, 3.0);
-        style.spacing.interact_size = egui::vec2(36.0, 20.0);
+        // Blender's compact scale: 20px rows, 2px between rows, Inter 12px.
+        style.spacing.item_spacing = egui::vec2(6.0, 4.0);
+        style.spacing.button_padding = egui::vec2(12.0, 4.0);
+        style.spacing.interact_size = egui::vec2(36.0, 24.0);
         style.spacing.slider_width = 120.0;
         style.spacing.combo_width = 132.0;
-        style.spacing.indent = 18.0;
-        style.spacing.menu_margin = egui::Margin::same(6);
+        style.spacing.indent = 16.0;
+        style.spacing.menu_margin = egui::Margin::same(4);
+        style.spacing.window_margin = egui::Margin::same(10);
+        style.spacing.icon_width = 14.0;
+        style.spacing.icon_width_inner = 8.0;
+        style.spacing.scroll = egui::style::ScrollStyle::thin();
+        style.interaction.tooltip_delay = 0.45;
+        use egui::{FontFamily, FontId, TextStyle};
+        style.text_styles = [
+            (TextStyle::Small, FontId::new(11.0, FontFamily::Proportional)),
+            (TextStyle::Body, FontId::new(12.5, FontFamily::Proportional)),
+            (TextStyle::Button, FontId::new(12.5, FontFamily::Proportional)),
+            (TextStyle::Heading, display_font(14.0)),
+            (TextStyle::Monospace, FontId::new(12.0, FontFamily::Monospace)),
+        ]
+        .into();
     });
 }
 
@@ -988,12 +1373,15 @@ impl KeyBind {
             parts.push("Shift".to_string());
         }
         parts.push(key_name(self.key_of()));
-        parts.join("+")
+        // Space-separated like Blender ("Ctrl Shift ]"), so a "+" key never
+        // reads as "Ctrl++".
+        parts.join(" ")
     }
 }
 
 fn key_name(key: egui::Key) -> String {
-    key.name().to_string()
+    // "]" rather than "CloseBracket".
+    key.symbol_or_name().to_string()
 }
 
 /// Exposed, remappable actions. The actual key layout is user-configurable from
@@ -1041,10 +1429,14 @@ enum ShortcutAction {
     Redo,
     /// Undo the last texture edit.
     Undo,
+    /// Swap the primary and secondary brush colors.
+    SwapColors,
+    /// Open the Preferences window.
+    Preferences,
 }
 
 impl ShortcutAction {
-    const ALL: [Self; 20] = [
+    const ALL: [Self; 22] = [
         Self::OpenModel,
         Self::OpenProject,
         Self::SaveProject,
@@ -1065,6 +1457,8 @@ impl ShortcutAction {
         Self::Fit2d,
         Self::Redo,
         Self::Undo,
+        Self::SwapColors,
+        Self::Preferences,
     ];
 
     fn category(self) -> &'static str {
@@ -1080,13 +1474,14 @@ impl ShortcutAction {
             Self::BrushSizeUp
             | Self::BrushSizeDown
             | Self::BrushOpacityUp
-            | Self::BrushOpacityDown => "Brush",
+            | Self::BrushOpacityDown
+            | Self::SwapColors => "Brush",
             Self::ToggleTools3d
             | Self::ToggleTools2d
             | Self::ToggleOverlayBar
             | Self::Fit3d
             | Self::Fit2d => "Viewport",
-            Self::Undo | Self::Redo => "Edit",
+            Self::Undo | Self::Redo | Self::Preferences => "Edit",
         }
     }
 
@@ -1107,11 +1502,13 @@ impl ShortcutAction {
             Self::BrushOpacityDown => "Brush opacity down",
             Self::ToggleTools3d => "Toggle 3D tools bar",
             Self::ToggleTools2d => "Toggle 2D tools bar",
-            Self::ToggleOverlayBar => "Toggle UV overlay bar (3D)",
+            Self::ToggleOverlayBar => "Toggle UV checker (3D)",
             Self::Fit3d => "Fit camera (3D)",
             Self::Fit2d => "Fit canvas (2D)",
             Self::Undo => "Undo",
             Self::Redo => "Redo",
+            Self::SwapColors => "Swap colors",
+            Self::Preferences => "Preferences…",
         }
     }
 
@@ -1134,13 +1531,13 @@ impl ShortcutAction {
                 "Show/hide the vertical tool strip over the 3D viewport's left edge"
             }
             Self::ToggleTools2d => "Show/hide the brush picker over the texture editor's left edge",
-            Self::ToggleOverlayBar => {
-                "Pin/unpin the UV checker / grid overlay bar at the 3D viewport's top right"
-            }
+            Self::ToggleOverlayBar => "Show/hide the UV checker overlay in the 3D viewport",
             Self::Fit3d => "Frame the loaded model in the 3D viewport",
             Self::Fit2d => "Fit the texture atlas to the texture editor panel",
             Self::Undo => "Undo the last texture edit",
             Self::Redo => "Redo the last undone edit",
+            Self::SwapColors => "Swap the primary and secondary brush colors",
+            Self::Preferences => "Open the Preferences window",
         }
     }
 
@@ -1186,6 +1583,8 @@ impl ShortcutAction {
             Self::Fit2d => "fit_2d",
             Self::Undo => "undo",
             Self::Redo => "redo",
+            Self::SwapColors => "swap_colors",
+            Self::Preferences => "preferences",
         }
     }
 
@@ -1224,6 +1623,8 @@ struct Shortcuts {
     fit_2d: KeyBind,
     undo: KeyBind,
     redo: KeyBind,
+    swap_colors: KeyBind,
+    preferences: KeyBind,
 }
 
 impl Shortcuts {
@@ -1251,6 +1652,8 @@ impl Shortcuts {
             fit_2d: KeyBind::unbound(),
             undo: KeyBind::unbound(),
             redo: KeyBind::unbound(),
+            swap_colors: KeyBind::unbound(),
+            preferences: KeyBind::unbound(),
         }
     }
 
@@ -1276,6 +1679,8 @@ impl Shortcuts {
             fit_2d: KeyBind::new(egui::Key::F, egui::Modifiers::NONE),
             undo: KeyBind::ctrl(egui::Key::Z),
             redo: KeyBind::ctrl_shift(egui::Key::Z),
+            swap_colors: KeyBind::new(egui::Key::X, egui::Modifiers::NONE),
+            preferences: KeyBind::ctrl(egui::Key::Comma),
         }
     }
 
@@ -1301,6 +1706,8 @@ impl Shortcuts {
             ShortcutAction::Fit2d => &self.fit_2d,
             ShortcutAction::Undo => &self.undo,
             ShortcutAction::Redo => &self.redo,
+            ShortcutAction::SwapColors => &self.swap_colors,
+            ShortcutAction::Preferences => &self.preferences,
         }
     }
 
@@ -1326,6 +1733,8 @@ impl Shortcuts {
             ShortcutAction::Fit2d => &mut self.fit_2d,
             ShortcutAction::Undo => &mut self.undo,
             ShortcutAction::Redo => &mut self.redo,
+            ShortcutAction::SwapColors => &mut self.swap_colors,
+            ShortcutAction::Preferences => &mut self.preferences,
         }
     }
 }
@@ -1402,19 +1811,6 @@ struct ViewportResources {
 
 const TOOLS: [&str; 5] = ["Brush", "Eraser", "Fill", "Pick", "Rect"];
 
-/// In-viewport vertical tool strip (T-bar) dimensions.
-const STRIP_W: f32 = 36.0;
-const STRIP_TOP_INSET: f32 = 10.0;
-const STRIP_PAD: f32 = 6.0;
-/// Gap between stacked tool buttons. Must stay in sync with the height math in
-/// `tool_strip_rect` so the pill always encloses the last button.
-const STRIP_GAP: f32 = 2.0;
-/// Seconds to slide the T-bar in/out.
-const STRIP_ANIM_S: f32 = 0.16;
-/// Extra off-screen distance the bar travels so it fully clears the viewport
-/// edge before disappearing (no lingering sliver).
-const STRIP_HIDE_EXTRA: f32 = 20.0;
-
 fn load_pick_icon(ctx: &egui::Context) -> TextureHandle {
     let bytes: &[u8] = include_bytes!("../assets/pipette.png");
     if let Ok(img) = image::load_from_memory(bytes) {
@@ -1436,6 +1832,7 @@ fn load_pick_icon(ctx: &egui::Context) -> TextureHandle {
 /// icon). Rasterized from white strokes so every use can be tinted to the
 /// current theme. Loaded once, lazily, on the first frame that shows them.
 #[allow(dead_code)]
+#[derive(Clone)]
 pub struct IconSet {
     pub eye: TextureHandle,
     pub eye_off: TextureHandle,
@@ -1549,13 +1946,13 @@ fn icon_button(
     } else {
         egui::Sense::hover()
     };
-    let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(size, size), sense);
+    // The hit area carries its own padding, so neighbouring icon buttons
+    // never touch and the hover backdrop stays inside the button.
+    let pad = 5.0;
+    let (cell, mut resp) = ui.allocate_exact_size(egui::vec2(size + pad * 2.0, size + pad * 2.0), sense);
+    let rect = egui::Rect::from_center_size(cell.center(), egui::vec2(size, size));
     if enabled && resp.hovered() {
-        ui.painter().rect_filled(
-            rect.expand(3.0),
-            4.0,
-            ui.visuals().widgets.hovered.weak_bg_fill,
-        );
+        ui.painter().rect_filled(cell, 5.0, ui.visuals().widgets.hovered.weak_bg_fill);
     }
     ui.painter().image(
         tex.id(),
@@ -1572,6 +1969,12 @@ fn icon_button(
 
 /// Cheap stable hash of a brush sprite, used to key the cached preview texture.
 fn sprite_sig(sprite: &crate::io::TextureData) -> u64 {
+    crate::brush::footprint::sprite_key(sprite)
+}
+
+/// Full content hash of a sprite (see `footprint::sprite_key`, which
+/// memoizes it).
+pub(crate) fn sprite_content_hash(sprite: &crate::io::TextureData) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     for &b in &sprite.rgba {
         h ^= b as u64;
@@ -1609,6 +2012,7 @@ impl PixForgeApp {
         let center = mesh_center(&default_mesh);
         let radius = mesh_bounds_radius(&default_mesh, center);
         renderer.set_mesh(&default_mesh);
+        crate::paint::prewarm_mesh(&default_mesh);
 
         let mut core = Core {
             device,
@@ -1637,12 +2041,13 @@ impl PixForgeApp {
             material: crate::render::Material::default(),
             stroke: None,
             hover_unwrap: None,
-            settings_preview: None,
             settings_preview_flat: None,
             history: EditHistory::new(24),
             autosave: crate::recovery::Autosave::new(user_config_dir().join("recovery.pixforge")),
             recovery_prompt: false,
-            atlas_res: 512,
+            startup_open: std::env::args().skip(1).find(|a| !a.starts_with("--")),
+            smart: SmartState::new(),
+            atlas_res: 1024,
             brush_menu_open: false,
             brush_menu_pos: None,
             brush_menu_rendered: false,
@@ -1650,21 +2055,32 @@ impl PixForgeApp {
             icons: load_icons(&cc.egui_ctx),
             needs_texture_upload: false,
             needs_material_upload: false,
+            material_region: None,
             last_material_upload: std::time::Instant::now(),
             vp_scale: 1.0,
             texture_preview: None,
             preview_gen: 1,
             preview_patch: None,
             show_uv_overlay: true,
+            show_pixel_grid: true,
+            clip_2d_to_island: true,
             show_uv_checker_3d: false,
             show_uv_grid_3d: false,
             split_lock: false,
+            surface_reach: true,
+            paint_material: None,
+            material_scale: 1.0,
+            material_thumbs: Default::default(),
+            edit_mask: false,
+            symmetry: [false; 3],
+            mask_gen: MaskGenerator::default(),
+            export_preset: crate::export::ExportPreset::Gltf,
+            live: live::LiveState::default(),
+            layer_thumbs: thumbs::LayerThumbs::default(),
+            uv: uvfix::UvState::default(),
+            decals: decals::DecalState::default(),
             fill_tolerance: 0.1,
             show_tool_strip: true,
-            tool_strip_anim: 1.0,
-            show_brush_picker: true,
-            brush_picker_anim: 1.0,
-            show_vp_overlay_bar: true,
             theme_pref: ThemePref::default(),
             prefs_tab: PrefsTab::default(),
             shortcuts: Shortcuts::default(),
@@ -1676,11 +2092,25 @@ impl PixForgeApp {
             stroke_2d: None,
             canvas2d: Canvas2D::default(),
             restore_view: None,
-            status: "Default sphere and material — File > Open to load a .gltf/.glb".to_string(),
+            layout: LayoutMemory::default(),
+            prefs_open: false,
+            confirm_blank: false,
+            secondary_color: [255, 255, 255, 255],
+            brush_search: String::new(),
+            doc_name: None,
+            command: None,
+            project_path: None,
+            status: "Ready — File › Open Model to paint your own model"
+                .to_string(),
         };
         core.recovery_prompt = core.autosave.has_recovery();
 
         if let Some(mem) = memory {
+            // Layouts saved before a panel existed don't dock it; their
+            // shorter visibility list is how to tell.
+            for panel in Panel::ALL.iter().skip(mem.panel_visible.len()) {
+                dock_beside_layers(&mut dock_state, *panel);
+            }
             core.panel_visible = mem.panel_visible;
             // New panels added after a saved layout are visible by default.
             while core.panel_visible.len() < Panel::ALL.len() {
@@ -1694,6 +2124,8 @@ impl PixForgeApp {
             core.brush.spacing = mem.brush_spacing;
             core.brush.color = mem.brush_color;
             core.show_uv_overlay = mem.show_uv_overlay;
+            core.show_pixel_grid = mem.show_pixel_grid.unwrap_or(true);
+            core.clip_2d_to_island = mem.clip_2d_to_island.unwrap_or(true);
             core.show_uv_checker_3d = mem.show_uv_checker_3d;
             core.show_uv_grid_3d = mem.show_uv_grid_3d;
             // Legacy `BrushShape` code (Round/Square/Diamond/Texture) →
@@ -1715,13 +2147,17 @@ impl PixForgeApp {
             core.brush.texture_locked = mem.brush_texture_locked;
             core.material = mem.material;
             core.show_tool_strip = mem.show_tool_strip;
-            core.tool_strip_anim = if core.show_tool_strip { 1.0 } else { 0.0 };
             core.theme_pref = match mem.theme {
                 1 => ThemePref::Dark,
                 2 => ThemePref::Light,
                 _ => ThemePref::System,
             };
             core.shortcuts = mem.shortcuts;
+            core.layout = mem.layout;
+            if let Some(c) = mem.secondary_color {
+                core.secondary_color = c;
+            }
+            restore_brush_entry(&mut core, mem.brush_entry.as_ref());
             // Hidden panels were removed from the dock when they were unchecked;
             // re-apply that so a restored layout doesn't resurrect closed tabs.
             for (i, panel) in Panel::ALL.iter().enumerate() {
@@ -1748,6 +2184,7 @@ impl PixForgeApp {
             }
         }
 
+        install_fonts(&cc.egui_ctx);
         apply_theme(&cc.egui_ctx, core.theme_pref);
 
         Self { dock_state, core }
@@ -1759,6 +2196,8 @@ impl PixForgeApp {
                 let center = mesh_center(&mesh);
                 let radius = mesh_bounds_radius(&mesh, center);
                 self.core.renderer.set_mesh(&mesh);
+                crate::paint::prewarm_mesh(&mesh);
+                self.core.smart.invalidate();
                 self.core.mesh = Some(mesh);
                 self.core.center = center;
                 self.core.bounds_radius = radius;
@@ -1767,7 +2206,10 @@ impl PixForgeApp {
                 self.core.preview_gen += 1;
                 self.core.stroke = None;
                 self.core.history.clear();
-                self.core.status = format!("Loaded {path}");
+                self.core.doc_name = Some(file_name_of(path));
+                self.core.project_path = None;
+                self.core.live.unlink_document();
+                self.core.status = format!("Loaded {}", file_name_of(path));
             }
             crate::io::LoadedModel::Invalid => {
                 self.core.status = format!("Failed to load {path}");
@@ -1810,7 +2252,9 @@ impl PixForgeApp {
             Some(mesh) => match crate::project::save_project(path, mesh) {
                 Ok(()) => {
                     self.core.autosave.mark_saved(self.core.history.edits);
-                    self.core.status = format!("Saved project to {path}");
+                    self.core.doc_name = Some(file_name_of(path));
+                    self.core.project_path = Some(path.to_string());
+                    self.core.status = format!("Saved {}", file_name_of(path));
                 }
                 Err(e) => self.core.status = format!("Save failed: {e}"),
             },
@@ -1825,6 +2269,8 @@ impl PixForgeApp {
                 let center = mesh_center(&mesh);
                 let radius = mesh_bounds_radius(&mesh, center);
                 self.core.renderer.set_mesh(&mesh);
+                crate::paint::prewarm_mesh(&mesh);
+                self.core.smart.invalidate();
                 self.core.mesh = Some(mesh);
                 self.core.center = center;
                 self.core.bounds_radius = radius;
@@ -1833,7 +2279,10 @@ impl PixForgeApp {
                 self.core.preview_gen += 1;
                 self.core.stroke = None;
                 self.core.history.clear();
-                self.core.status = format!("Opened project {path}");
+                self.core.doc_name = Some(file_name_of(path));
+                self.core.project_path = Some(path.to_string());
+                self.core.live.unlink_document();
+                self.core.status = format!("Opened {}", file_name_of(path));
                 true
             }
             Err(e) => {
@@ -1887,6 +2336,8 @@ impl PixForgeApp {
             brush_spacing: self.core.brush.spacing,
             brush_color: self.core.brush.color,
             show_uv_overlay: self.core.show_uv_overlay,
+            show_pixel_grid: Some(self.core.show_pixel_grid),
+            clip_2d_to_island: Some(self.core.clip_2d_to_island),
             show_uv_checker_3d: self.core.show_uv_checker_3d,
             show_uv_grid_3d: self.core.show_uv_grid_3d,
             brush_shape: self.core.brush.kind.shape_code(),
@@ -1907,6 +2358,14 @@ impl PixForgeApp {
                 ThemePref::Light => 2,
             },
             shortcuts: self.core.shortcuts.clone(),
+            layout: self.core.layout.clone(),
+            secondary_color: Some(self.core.secondary_color),
+            brush_entry: self
+                .core
+                .brushes
+                .selected
+                .and_then(|i| self.core.brushes.entries.get(i))
+                .map(|e| (e.name.clone(), e.category.clone())),
             camera: self.core.viewport.as_ref().map(|vp| CameraState {
                 eye: vp.camera.eye.into(),
                 target: vp.camera.target.into(),
@@ -1933,35 +2392,11 @@ impl PixForgeApp {
         }
     }
 
-    fn set_panel_visible(&mut self, panel: Panel, visible: bool) {
-        let idx = panel.index();
-        if self.core.panel_visible.len() <= idx {
-            self.core.panel_visible.resize(Panel::ALL.len(), true);
-        }
-        self.core.panel_visible[idx] = visible;
+}
 
-        let paths: Vec<_> = self
-            .dock_state
-            .iter_all_tabs()
-            .filter(|(_, tab)| **tab == panel)
-            .map(|(path, _)| path)
-            .collect();
-        for path in paths {
-            self.dock_state.remove_tab(path);
-        }
-        if visible {
-            // Re-open the panel by docking it into the first available leaf.
-            // The 3D Viewport is re-shown the same way, so unchecking it in the
-            // View menu no longer hides it forever (a docked Viewport is just a
-            // leaf holding that tab; `viewport_ui` is independent of whether it
-            // shares the leaf with other panels).
-            self.dock_state.push_to_first_leaf(panel);
-            // If the viewport leaf was emptied, ensure the new tab has company.
-            if self.dock_state.iter_all_tabs().count() == 1 {
-                self.dock_state.push_to_first_leaf(Panel::Viewport);
-            }
-        }
-    }
+/// The last path component, for display (`C:\a\b.glb` and `/a/b.glb` → `b.glb`).
+fn file_name_of(path: &str) -> String {
+    path.rsplit(['/', '\\']).next().unwrap_or(path).to_string()
 }
 
 fn mesh_center(mesh: &MeshData) -> glam::Vec3 {
@@ -2055,7 +2490,22 @@ fn default_dock() -> DockState<Panel> {
     let [_old, right] = main.split_right(NodeIndex::root(), 0.28, vec![Panel::Texture]);
     let [_old, layers] = main.split_below(right, 0.5, vec![Panel::Layers]);
     let _ = main.split_below(layers, 0.5, vec![Panel::Preferences]);
+    dock_beside_layers(&mut dock_state, Panel::SmartMaterials);
     dock_state
+}
+
+/// Docks `panel` as a background tab beside Layers (or into the first leaf if
+/// Layers is closed), leaving the tab that was in front there.
+fn dock_beside_layers(dock: &mut DockState<Panel>, panel: Panel) {
+    if let Some((node, _)) = dock.find_main_surface_tab(&Panel::Layers) {
+        if let egui_dock::Node::Leaf(leaf) = &mut dock.main_surface_mut()[node] {
+            let front = leaf.active;
+            leaf.append_tab(panel);
+            leaf.active = front;
+            return;
+        }
+    }
+    dock.push_to_first_leaf(panel);
 }
 
 /// Per-user config dir. `%APPDATA%\pixforge` on Windows, else
@@ -2182,6 +2632,13 @@ impl eframe::App for PixForgeApp {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        if let Some(path) = self.core.startup_open.take() {
+            if path.to_ascii_lowercase().ends_with(".pixforge") {
+                self.open_project(&path);
+            } else {
+                self.open_model(&path);
+            }
+        }
         // The floating brush menu may be hosted by whichever panel is first to
         // draw it (3D viewport or 2D canvas); re-allow it this frame.
         self.core.brush_menu_rendered = false;
@@ -2190,16 +2647,7 @@ impl eframe::App for PixForgeApp {
         // run, so a key meant for recording never triggers an action.
         self.capture_binding(ui);
         self.handle_shortcuts(ui);
-        self.menu_bar(ui);
-
-        // Persistent header toolbar (color + brush sliders) pinned under the
-        // menu bar, always visible regardless of dock layout.
-        egui::Panel::top("main_toolbar").show(ui, |ui| toolbar_ui(ui, &mut self.core));
-
-        egui::CentralPanel::default().show(ui, |ui| {
-            let (dock_state, core) = (&mut self.dock_state, &mut self.core);
-            DockArea::new(dock_state).show_inside(ui, &mut PixForgeTabViewer { core });
-        });
+        self.shell(ui);
 
         if self.core.recovery_prompt {
             self.recovery_dialog(ui);
@@ -2211,6 +2659,15 @@ impl eframe::App for PixForgeApp {
                 .tick(self.core.history.edits, self.core.mesh.as_ref(), busy)
         {
             ui.ctx().request_repaint_after(due);
+        }
+        live::tick(&mut self.core, ui.ctx());
+        live::confirm_modal(ui.ctx(), &mut self.core);
+        uvfix::tick(&mut self.core);
+        uvfix::dialog(ui.ctx(), &mut self.core);
+        decals::tick(ui.ctx(), &mut self.core);
+        if poll_bake(&mut self.core) {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
 }
@@ -2227,10 +2684,10 @@ impl PixForgeApp {
             );
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("Restore").clicked() {
+                if crate::ui_kit::button(ui, "Restore", crate::ui_kit::Btn::Accent).clicked() {
                     choice = Some(true);
                 }
-                if ui.button("Discard").clicked() {
+                if crate::ui_kit::button(ui, "Discard", crate::ui_kit::Btn::Normal).clicked() {
                     choice = Some(false);
                 }
             });
@@ -2239,6 +2696,8 @@ impl PixForgeApp {
             Some(true) => {
                 let path = self.core.autosave.path().to_string_lossy().into_owned();
                 if self.open_project(&path) {
+                    self.core.project_path = None;
+                    self.core.doc_name = Some("Recovered work".to_string());
                     self.core.autosave.mark_restored(self.core.history.edits);
                     self.core.status =
                         "Restored autosaved work — use Save Project to keep it".to_string();
@@ -2260,225 +2719,6 @@ impl PixForgeApp {
 }
 
 impl PixForgeApp {
-    fn menu_bar(&mut self, ui: &mut Ui) {
-        egui::Panel::top("menu_bar")
-            .exact_size(ui.text_style_height(&egui::TextStyle::Button) + 10.0)
-            .show(ui, |ui| {
-                egui::MenuBar::new().ui(ui, |ui| {
-                    ui.menu_button("File", |ui| {
-                        if ui.button("Open Model…").clicked() {
-                            ui.close();
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("3D models", &["gltf", "glb"])
-                                .pick_file()
-                            {
-                                self.open_model(&path.to_string_lossy());
-                            }
-                        }
-                        ui.separator();
-                        ui.add_enabled(
-                            self.core.mesh.is_some(),
-                            egui::Button::new("Save Project…"),
-                        )
-                        .on_hover_text(
-                            "Save the model geometry and all layers to a .pixforge project file",
-                        )
-                        .clicked()
-                        .then(|| {
-                            ui.close();
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("PixForge project", &["pixforge"])
-                                .set_file_name("untitled.pixforge")
-                                .save_file()
-                            {
-                                self.save_project(&path.to_string_lossy());
-                            }
-                        });
-                        if ui
-                            .button("Open Project…")
-                            .on_hover_text("Open a .pixforge project with layers intact")
-                            .clicked()
-                        {
-                            ui.close();
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("PixForge project", &["pixforge"])
-                                .pick_file()
-                            {
-                                let _ = self.open_project(&path.to_string_lossy());
-                            }
-                        }
-                        ui.separator();
-
-if ui.button("Open Environment / Skybox…").clicked() {
-                            ui.close();
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter(
-                                    "Environment maps",
-                                    &["hdr", "png", "jpg", "jpeg", "bmp", "webp"],
-                                )
-                                .pick_file()
-                            {
-                                match crate::io::load_environment(&path.to_string_lossy()) {
-                                    Ok(env) => {
-                                        self.core.renderer.set_environment(Some(env));
-                                        self.core.env_path =
-                                            Some(path.to_string_lossy().to_string());
-                                        self.core.status = format!(
-                                            "Loaded environment from {}",
-                                            path.display()
-                                        );
-                                    }
-                                    Err(e) => {
-                                        self.core.status = format!("Environment load failed: {e}")
-                                    }
-                                }
-                            }
-                        }
-                        ui.add_enabled(
-                            self.core.env_path.is_some(),
-                            egui::Button::new("Clear Skybox"),
-                        )
-                        .on_hover_text("Fall back to the analytic sky")
-                        .clicked()
-                        .then(|| {
-                            ui.close();
-                            self.core.renderer.set_environment(None);
-                            self.core.env_path = None;
-                            self.core.status =
-                                "Cleared environment — analytic sky".to_string();
-                        });
-
-                        ui.separator();
-                        ui.add_enabled(
-                            self.core
-                                .mesh
-                                .as_ref()
-                                .is_some_and(|m| !m.layers.is_empty()),
-                            egui::Button::new("Export Albedo Atlas…"),
-                        )
-                        .on_hover_text("Save the painted albedo atlas as a PNG")
-                        .clicked()
-                        .then(|| {
-                            ui.close();
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("PNG image", &["png"])
-                                .set_file_name("pixforge_albedo.png")
-                                .save_file()
-                            {
-                                self.export_albedo(&path.to_string_lossy());
-                            }
-                        });
-                        if ui
-                            .add_enabled(
-                                self.core.mesh.is_some(),
-                                egui::Button::new("Export GLB…"),
-                            )
-                            .on_hover_text(
-                                "Bake all layers (albedo, material, height/bump) and save as a .glb",
-                            )
-                            .clicked()
-                        {
-                            ui.close();
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("glTF binary", &["glb"])
-                                .set_file_name("pixforge_model.glb")
-                                .save_file()
-                            {
-                                self.export_glb(&path.to_string_lossy());
-                            }
-                        }
-                        ui.separator();
-                        ui.add_enabled(
-                            self.core
-                                .mesh
-                                .as_ref()
-                                .is_some_and(|m| !m.layers.is_empty()),
-                            egui::Button::new("Import Image to Layer…"),
-                        )
-                        .on_hover_text("Fit a PNG/image onto the active layer")
-                        .clicked()
-                        .then(|| {
-                            ui.close();
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("Images", &["png", "jpg", "jpeg", "bmp", "webp"])
-                                .pick_file()
-                            {
-                                self.import_image_to_layer(&path.to_string_lossy());
-                            }
-                        });
-                        ui.separator();
-                        if ui.button("Quit").clicked() {
-                            ui.close();
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                    });
-
-                    ui.menu_button("Edit", |ui| {
-                        let can_undo = self.core.history.can_undo();
-                        let can_redo = self.core.history.can_redo();
-                        if ui
-                            .add_enabled(
-                                can_undo,
-                                egui::Button::new("Undo").shortcut_text("Ctrl+Z"),
-                            )
-                            .clicked()
-                        {
-                            ui.close();
-                            self.undo();
-                        }
-                        if ui
-                            .add_enabled(
-                                can_redo,
-                                egui::Button::new("Redo").shortcut_text("Ctrl+Shift+Z"),
-                            )
-                            .clicked()
-                        {
-                            ui.close();
-                            self.redo();
-                        }
-                        ui.separator();
-                        if ui.button("Preferences…").clicked() {
-                            ui.close();
-                            let present = self
-                                .dock_state
-                                .iter_all_tabs()
-                                .any(|(_, tab)| *tab == Panel::Preferences)
-                                && self
-                                    .core
-                                    .panel_visible
-                                    .get(Panel::Preferences.index())
-                                    .copied()
-                                    .unwrap_or(true);
-                            if !present {
-                                self.set_panel_visible(Panel::Preferences, true);
-                            }
-                        }
-                    });
-
-                    ui.menu_button("View", |ui| {
-                        for panel in Panel::ALL {
-                            let idx = panel.index();
-                            let mut visible = self
-                                .core
-                                .panel_visible
-                                .get(idx)
-                                .copied()
-                                .unwrap_or(true);
-                            if ui.checkbox(&mut visible, panel.title()).changed() {
-                                self.set_panel_visible(panel, visible);
-                            }
-                        }
-                        ui.separator();
-                        ui.checkbox(&mut self.core.show_tool_strip, "In-viewport tools (T)");
-                    });
-
-                    ui.menu_button("Help", |ui| {
-                        ui.label("PixForge — stylized 3D texture painter");
-                    });
-                });
-            });
-    }
-
     /// App-level keyboard shortcuts (Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y). Ignored
     /// App-level keyboard shortcuts (tools, brush size/opacity, file ops,
     /// undo/redo). Ignored while an egui text widget has keyboard focus
@@ -2502,7 +2742,17 @@ if ui.button("Open Environment / Skybox…").clicked() {
         let mut pick_tool: Option<usize> = None;
         let mut brush_delta = 0.0f32;
         let mut opacity_delta = 0.0f32;
+        let mut swap_colors = false;
+        let mut open_prefs = false;
         ui.ctx().input_mut(|i| {
+            let swap = *self.core.shortcuts.get(ShortcutAction::SwapColors);
+            if swap.is_bound() {
+                swap_colors = i.consume_key(swap.modifiers_of(), swap.key_of());
+            }
+            let prefs = *self.core.shortcuts.get(ShortcutAction::Preferences);
+            if prefs.is_bound() {
+                open_prefs = i.consume_key(prefs.modifiers_of(), prefs.key_of());
+            }
             let redo = *self.core.shortcuts.get(ShortcutAction::Redo);
             if redo.is_bound() {
                 do_redo = i.consume_key(redo.modifiers_of(), redo.key_of());
@@ -2555,6 +2805,13 @@ if ui.button("Open Environment / Skybox…").clicked() {
             }
         });
 
+        if swap_colors {
+            std::mem::swap(&mut self.core.brush.color, &mut self.core.secondary_color);
+            self.core.status = "Swapped primary and secondary colors".to_string();
+        }
+        if open_prefs {
+            self.core.prefs_open = true;
+        }
         if let Some(index) = pick_tool {
             self.core.active_tool = index;
             self.core.status = format!("Tool: {}", TOOLS[index]);
@@ -2608,14 +2865,31 @@ if ui.button("Open Environment / Skybox…").clicked() {
     }
 
     /// Save the project (Save-As semantics via a native dialog).
+    /// Save in place when the project already has a file, else ask (Save As).
     fn prompt_save_project(&mut self) {
+        match self.core.project_path.clone() {
+            Some(path) if self.core.mesh.is_some() => self.save_project(&path),
+            _ => self.prompt_save_project_as(),
+        }
+    }
+
+    fn prompt_save_project_as(&mut self) {
         if self.core.mesh.is_none() {
             self.core.status = "Nothing to save — no model loaded".to_string();
             return;
         }
+        let suggested = self
+            .core
+            .doc_name
+            .as_deref()
+            .map(|n| {
+                let stem = n.rsplit_once('.').map_or(n, |(s, _)| s);
+                format!("{}.pixforge", sanitize_file_name(stem))
+            })
+            .unwrap_or_else(|| "untitled.pixforge".to_string());
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("PixForge project", &["pixforge"])
-            .set_file_name("untitled.pixforge")
+            .set_file_name(&suggested)
             .save_file()
         {
             self.save_project(&path.to_string_lossy());
@@ -2774,265 +3048,177 @@ impl PixForgeApp {
     }
 }
 
-/// Bold page title at the top of each Preferences sub-page.
-fn page_title(ui: &mut Ui, text: &str) {
-    let pal = UiPalette::of(ui);
-    ui.label(
-        egui::RichText::new(text)
-            .size(13.0)
-            .strong()
-            .color(pal.chrome_text),
-    );
-}
-
-/// Renders the Preferences panel as a two-column, tabbed layout: a vertical
-/// category list on the left, the selected category's dedicated settings page
-/// on the right. The Shortcuts page starts a capture via `Core::recording`,
-/// which `capture_binding` resolves each frame before the app's own key
-/// handlers run.
+/// Renders the Preferences window like Blender's: a flat category list on the
+/// left (active = lighter grey), the selected page on the right built from
+/// the same panels / property rows as the sidebar. The Shortcuts page starts a
+/// capture via `Core::recording`, which `capture_binding` resolves each frame
+/// before the app's own key handlers run.
 fn prefs_ui(ui: &mut Ui, core: &mut Core) {
-    ui.add_space(6.0);
-    panel_heading(ui, "Preferences");
-    ui.add_space(6.0);
-
-    // --- Left: the vertical category list ---
+    use crate::ui_kit;
     egui::Panel::left("prefs_category")
-        .exact_size(104.0)
+        .exact_size(120.0)
         .resizable(false)
-        .show_separator_line(true)
+        .show_separator_line(false)
+        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(4, 6)))
         .show(ui, |ui| {
             let pal = UiPalette::of(ui);
-            ui.spacing_mut().item_spacing = egui::vec2(0.0, 4.0);
-            ui.add_space(2.0);
-            let tabs = [
-                (PrefsTab::Appearance, "Appearance"),
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (tab, label) in [
+                (PrefsTab::Appearance, "Interface"),
                 (PrefsTab::Viewport, "Viewport"),
-                (PrefsTab::Shortcuts, "Shortcuts"),
-            ];
-            for (tab, label) in tabs {
+                (PrefsTab::Shortcuts, "Keymap"),
+            ] {
                 let active = core.prefs_tab == tab;
-                let row = egui::Frame::new()
-                    .fill(if active { ACCENT } else { pal.card })
-                    .stroke(egui::Stroke::new(
-                        1.0,
-                        if active {
-                            ACCENT_HOVER
-                        } else {
-                            pal.card_border
-                        },
-                    ))
-                    .corner_radius(egui::CornerRadius::same(RADIUS_CHIP))
-                    .inner_margin(egui::Margin::symmetric(8, 6))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.colored_label(
-                            if active {
-                                egui::Color32::WHITE
-                            } else {
-                                pal.chrome_text
-                            },
-                            egui::RichText::new(label).strong(),
-                        );
-                    })
-                    .response
-                    .interact(egui::Sense::click());
-                row.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
-                if row.clicked() && !active {
+                let (rect, resp) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), ui_kit::ROW_H + 2.0),
+                    egui::Sense::click(),
+                );
+                let fill = if active {
+                    pal.field
+                } else if resp.hovered() {
+                    pal.panel_header_hover
+                } else {
+                    egui::Color32::TRANSPARENT
+                };
+                ui.painter().rect_filled(rect, ui_kit::RADIUS, fill);
+                ui.painter().text(
+                    rect.left_center() + egui::vec2(10.0, 0.0),
+                    egui::Align2::LEFT_CENTER,
+                    label,
+                    egui::FontId::proportional(ui_kit::FONT),
+                    if active { egui::Color32::WHITE } else { pal.chrome_text },
+                );
+                if resp.clicked() {
                     core.prefs_tab = tab;
-                    core.status = format!("Preferences: {label}");
                 }
             }
         });
 
-    // --- Right: the settings page for the selected category ---
-    egui::CentralPanel::default().show(ui, |ui| {
-        ui.add_space(6.0);
-        egui::ScrollArea::vertical()
-            .id_salt("prefs_page")
-            .auto_shrink([false, true])
-            .show(ui, |ui| match core.prefs_tab {
-                PrefsTab::Appearance => appearance_prefs_ui(ui, core),
-                PrefsTab::Viewport => viewport_prefs_ui(ui, core),
-                PrefsTab::Shortcuts => shortcuts_prefs_ui(ui, core),
-            });
-    });
+    egui::CentralPanel::default()
+        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 6)))
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("prefs_page")
+                .auto_shrink([false, false])
+                .show(ui, |ui| match core.prefs_tab {
+                    PrefsTab::Appearance => appearance_prefs_ui(ui, core),
+                    PrefsTab::Viewport => viewport_prefs_ui(ui, core),
+                    PrefsTab::Shortcuts => shortcuts_prefs_ui(ui, core),
+                });
+        });
 }
 
-/// Preferences page "Appearance": the UI chrome theme as a pill toggle group —
-/// the active choice gets the accent fill and reads as one unit.
+/// Preferences page "Interface": the UI theme.
 fn appearance_prefs_ui(ui: &mut Ui, core: &mut Core) {
-    let pal = UiPalette::of(ui);
-    page_title(ui, "Theme");
-    ui.label(
-        egui::RichText::new("Switches the UI chrome between the two built-in themes.")
-            .small()
-            .color(pal.chrome_text_weak),
-    );
-    ui.add_space(6.0);
-    let themes = [
-        (ThemePref::System, "System"),
-        (ThemePref::Dark, "Dark"),
-        (ThemePref::Light, "Light"),
-    ];
-    ui.horizontal(|ui| {
-        for (pref, label) in themes {
-            let active = core.theme_pref == pref;
-            let fill = if active { ACCENT } else { pal.control };
-            let text_col = if active {
-                egui::Color32::WHITE
-            } else {
-                pal.control_text
-            };
-            let frame = egui::Frame::new()
-                .fill(fill)
-                .corner_radius(egui::CornerRadius::same(RADIUS_PILL))
-                .inner_margin(egui::Margin::symmetric(14, 5));
-            let resp = frame
-                .show(ui, |ui| ui.colored_label(text_col, label))
-                .response
-                .interact(egui::Sense::click());
-            resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
-            if resp.clicked() {
+    use crate::ui_kit;
+    ui_kit::panel(ui, "prefs_theme", "Theme", true, |ui| {
+        ui_kit::prop_row(ui, "Theme", |ui| {
+            let mut pref = core.theme_pref;
+            if ui_kit::segmented(
+                ui,
+                &mut pref,
+                &[
+                    (ThemePref::System, "System"),
+                    (ThemePref::Dark, "Dark"),
+                    (ThemePref::Light, "Light"),
+                ],
+            ) {
                 core.theme_pref = pref;
                 apply_theme(ui.ctx(), pref);
-                core.status = format!("Theme: {:?}", pref);
             }
-        }
+        });
     });
 }
 
 /// Preferences page "Viewport": display toggles for the 3D viewport and the
-/// 2D texture canvas (all persisted).
+/// 2D texture canvas.
 fn viewport_prefs_ui(ui: &mut Ui, core: &mut Core) {
-    let pal = UiPalette::of(ui);
-    page_title(ui, "Viewport");
-    ui.label(
-        egui::RichText::new("What the 3D viewport and the 2D texture canvas display.")
-            .small()
-            .color(pal.chrome_text_weak),
-    );
-    ui.add_space(6.0);
-
-    let mut tool_strip = core.show_tool_strip;
-    if ui
-        .checkbox(&mut tool_strip, "In-viewport tool strip (T)")
-        .on_hover_text(
-            "Blender-style vertical tool bar (Brush / Eraser / Fill / Pick / Rect) \
-             floating over the 3D viewport's left edge. Also toggled live with T.",
-        )
-        .changed()
-    {
-        core.show_tool_strip = tool_strip;
-        core.tool_strip_anim = if tool_strip { 1.0 } else { 0.0 };
-        core.status = if tool_strip {
-            "In-viewport tools: on".to_string()
-        } else {
-            "In-viewport tools: off".to_string()
-        };
-    }
-
-    let mut uv_overlay = core.show_uv_overlay;
-    if ui
-        .checkbox(&mut uv_overlay, "UV wireframe (2D canvas)")
-        .on_hover_text("Show the UV island wireframe over the 2D texture canvas.")
-        .changed()
-    {
-        core.show_uv_overlay = uv_overlay;
-    }
-
-    let mut checker = core.show_uv_checker_3d;
-    if ui
-        .checkbox(&mut checker, "UV checkerboard (3D)")
-        .on_hover_text(
-            "Overlay a UV checkerboard on the 3D model to check texel density \
-             and seam stretching.",
-        )
-        .changed()
-    {
-        core.show_uv_checker_3d = checker;
-    }
-
-    let mut grid = core.show_uv_grid_3d;
-    if ui
-        .checkbox(&mut grid, "UV grid (3D)")
-        .on_hover_text("Overlay a UV grid on the 3D model.")
-        .changed()
-    {
-        core.show_uv_grid_3d = grid;
-    }
+    use crate::ui_kit;
+    ui_kit::panel(ui, "prefs_display", "Display", true, |ui| {
+        ui_kit::prop_check(ui, &mut core.show_tool_strip, "Toolbar  (T)").on_hover_text(
+            "The tool buttons on the window's left edge. Also toggled with T over a view.",
+        );
+        ui_kit::prop_check(ui, &mut core.renderer.show_world_background, "World background")
+            .on_hover_text("Show the sky / environment behind the model instead of neutral grey");
+        let mut crisp = core.renderer.crisp_texels();
+        if ui_kit::prop_check(ui, &mut crisp, "Pixelated texels")
+            .on_hover_text("Show each texel as a hard square when zoomed in (pixel-art look) instead of blending them smoothly")
+            .changed()
+        {
+            core.renderer.set_crisp_texels(crisp);
+        }
+    });
+    ui_kit::panel(ui, "prefs_overlays", "Overlays", true, |ui| {
+        ui_kit::prop_check(ui, &mut core.show_uv_checker_3d, "UV checker  (3D)")
+            .on_hover_text("A checkerboard mapped through the UVs, to check texel density and seams");
+        ui_kit::prop_check(ui, &mut core.show_uv_grid_3d, "UV grid  (3D)")
+            .on_hover_text("UV grid lines mapped through the UVs");
+        ui_kit::prop_check(ui, &mut core.show_uv_overlay, "UV wireframe  (2D)")
+            .on_hover_text("The UV layout drawn over the 2D texture");
+        ui_kit::prop_check(ui, &mut core.show_pixel_grid, "Pixel grid  (2D)")
+            .on_hover_text("Texel grid over the 2D texture when zoomed in to 800% or more");
+    });
 }
 
-/// Preferences page "Shortcuts": remappable keyboard bindings with a reset.
-/// Click a binding to start a capture; `capture_binding` resolves it.
+/// Preferences page "Keymap": remappable keyboard bindings, grouped by
+/// category, each row a label, the key button (click, then press a key) and a
+/// clear button; Reset arms on the first click.
 fn shortcuts_prefs_ui(ui: &mut Ui, core: &mut Core) {
+    use crate::ui_kit;
     let pal = UiPalette::of(ui);
-    page_title(ui, "Shortcuts");
-    ui.label("Click a binding, then press a key. Esc cancels.");
+    ui_kit::hint(ui, "Click a binding, then press the new key. Esc cancels.");
     ui.add_space(4.0);
-    let mut last_category: Option<&'static str> = None;
-    let mut zebra = false;
-    for action in ShortcutAction::ALL {
-        let category = action.category();
-        if Some(category) != last_category {
-            last_category = Some(category);
-            zebra = false;
-            ruled_heading(ui, category);
+    let mut categories: Vec<&'static str> = Vec::new();
+    for a in ShortcutAction::ALL {
+        if !categories.contains(&a.category()) {
+            categories.push(a.category());
         }
-        if core.recording == Some(action) {
-            ui.horizontal(|ui| {
-                ui.label(action.label());
-                ui.colored_label(ui.visuals().warn_fg_color, "Listening… press a key");
-            });
-            continue;
-        }
-        let bind = *core.shortcuts.get(action);
-        let frame_fill = if zebra { pal.card_active } else { pal.card };
-        zebra = !zebra;
-        let frame = egui::Frame::new()
-            .fill(frame_fill)
-            .corner_radius(egui::CornerRadius::same(RADIUS_CHIP))
-            .inner_margin(egui::Margin::symmetric(8, 4));
-        let row = frame
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(action.label()).on_hover_text(action.description());
-                    let btn = ui
-                        .add(egui::Button::new(bind.label()).min_size(egui::vec2(70.0, 0.0)))
-                        .on_hover_text(action.description());
-                    if btn.clicked() {
+    }
+    for cat in categories {
+        ui_kit::panel(ui, &format!("prefs_keys_{cat}"), cat, true, |ui| {
+            for action in ShortcutAction::ALL.iter().copied().filter(|a| a.category() == cat) {
+                ui_kit::prop_row(ui, action.label(), |ui| {
+                    if core.recording == Some(action) {
+                        ui.label(
+                            egui::RichText::new("Press a key…")
+                                .color(pal.warn)
+                                .size(ui_kit::FONT),
+                        );
+                        return;
+                    }
+                    let bind = *core.shortcuts.get(action);
+                    if ui_kit::button_sized(ui, &bind.label(), 180.0, ui_kit::Btn::Normal)
+                        .on_hover_text(action.description())
+                        .clicked()
+                    {
                         core.recording = Some(action);
                     }
-                    if bind.is_bound()
-                        && ui
-                            .small_button("×")
-                            .on_hover_text("Remove this binding")
-                            .clicked()
-                    {
+                    let clear = ui
+                        .add_enabled_ui(bind.is_bound(), |ui| {
+                            ui_kit::button(ui, "✕", ui_kit::Btn::Normal)
+                        })
+                        .inner
+                        .on_hover_text("Remove this binding");
+                    if clear.clicked() {
                         *core.shortcuts.get_mut(action) = KeyBind::unbound();
                     }
                 });
-            })
-            .response;
-        row.on_hover_cursor(egui::CursorIcon::PointingHand);
+            }
+        });
     }
-    ui.add_space(8.0);
-    // Reset shortcuts with an armed two-step confirm (mirrors the
-    // palette panel's Clear/Delete flow) instead of a bare button.
+    ui.add_space(6.0);
     let armed = core
         .prefs_reset_armed
         .is_some_and(|t| t.elapsed().as_secs_f32() < 3.0);
     if !armed {
         core.prefs_reset_armed = None;
     }
-    let label = if armed {
-        "⚠ Confirm reset?"
+    let (label, kind) = if armed {
+        ("Click again to reset all shortcuts", ui_kit::Btn::Danger)
     } else {
-        "Reset shortcuts…"
+        ("Reset to Defaults", ui_kit::Btn::Normal)
     };
-    if ui
-        .button(egui::RichText::new(label).color(if armed { pal.warn } else { pal.control_text }))
-        .clicked()
-    {
+    if ui_kit::button(ui, label, kind).clicked() {
         if armed {
             core.shortcuts = Shortcuts::default();
             core.prefs_reset_armed = None;
@@ -3154,6 +3340,10 @@ fn restore_snapshot(core: &mut Core, snap: LayerStackSnapshot) {
                 specular_ior: l.specular_ior,
                 emissive_color: l.emissive_color,
                 texture: l.texture,
+                mask: l.mask,
+                mask_enabled: l.mask_enabled,
+                decal: l.decal,
+                pattern: l.pattern,
             })
             .collect();
         mesh.active_layer = snap.active_layer.min(mesh.layers.len().saturating_sub(1));
@@ -3167,6 +3357,453 @@ fn restore_snapshot(core: &mut Core, snap: LayerStackSnapshot) {
 
 /// Common bookkeeping after a texture swap (resize / blank): abort any active
 /// stroke, schedule a GPU upload and preview rebuild, update the status line.
+/// Starts baking the current mesh on a worker thread, cancelling any bake
+/// already running. The bake gets its own rayon pool, one thread short of the
+/// machine, so the global pool stays free for painting and compositing.
+fn start_bake(core: &mut Core, apply_after: bool) {
+    let Some(mesh) = core.mesh.as_ref() else {
+        return;
+    };
+    if let Some(job) = core.smart.job.take() {
+        job.progress.cancel();
+    }
+    let geom = crate::bake::BakeGeometry::of(mesh);
+    let settings = core.smart.settings;
+    let progress = Arc::new(crate::bake::BakeProgress::default());
+    let worker_progress = progress.clone();
+    let threads = std::thread::available_parallelism()
+        .map_or(2, |n| n.get())
+        .saturating_sub(1)
+        .max(1);
+    let spawned = std::thread::Builder::new()
+        .name("pixforge-bake".to_string())
+        .spawn(move || {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .ok()?;
+            pool.install(|| crate::bake::bake(&geom, settings, &worker_progress))
+        });
+    match spawned {
+        Ok(handle) => {
+            core.smart.job = Some(BakeJob {
+                handle,
+                progress,
+                apply_after,
+            });
+            core.status = format!("Baking mesh maps at {}px…", settings.resolution);
+        }
+        Err(e) => core.status = format!("Could not start the bake: {e}"),
+    }
+}
+
+/// Collects a finished bake. Returns whether one is still running.
+fn poll_bake(core: &mut Core) -> bool {
+    let Some(job) = core.smart.job.as_ref() else {
+        return false;
+    };
+    if !job.handle.is_finished() {
+        return true;
+    }
+    let job = core.smart.job.take().unwrap();
+    match job.handle.join() {
+        Ok(Some(maps)) => {
+            core.status = format!("Baked mesh maps at {}px", maps.width);
+            core.smart.maps = Some(Arc::new(maps));
+            core.smart.preview = None;
+            if job.apply_after {
+                apply_smart_material(core);
+            }
+        }
+        Ok(None) => core.status = "Bake cancelled".to_string(),
+        Err(_) => core.status = "Bake failed".to_string(),
+    }
+    false
+}
+
+/// Generates the draft smart material from the bake and inserts its layers
+/// above the active layer as one undo step.
+fn apply_smart_material(core: &mut Core) {
+    let Some(maps) = core.smart.maps.clone() else {
+        return;
+    };
+    let Some(mesh) = core.mesh.as_mut() else {
+        return;
+    };
+    let (w, h) = mesh
+        .active_layer_texture()
+        .map_or((core.atlas_res, core.atlas_res), |t| (t.width, t.height));
+    let draft = &core.smart.draft;
+    let layers = draft.generate(&maps, w, h);
+    if layers.is_empty() {
+        core.status = format!("{} has no layers", draft.name);
+        return;
+    }
+    core.history.record(snapshot_of(mesh));
+    let at = if mesh.layers.is_empty() {
+        0
+    } else {
+        mesh.active_layer.min(mesh.layers.len() - 1) + 1
+    };
+    let n = layers.len();
+    mesh.layers.splice(at..at, layers);
+    mesh.active_layer = at + n - 1;
+    core.renaming = None;
+    core.stroke = None;
+    core.stroke_2d = None;
+    core.needs_texture_upload = true;
+    core.needs_material_upload = true;
+    core.preview_gen += 1;
+    core.status = format!("Applied {} ({n} layers)", draft.name);
+}
+
+fn smart_materials_ui(ui: &mut Ui, core: &mut Core) {
+    use crate::ui_kit::{panel, prop_field, prop_row, wide_button, Fmt};
+    if core.mesh.is_none() {
+        crate::ui_kit::empty_state(ui, "No model loaded", "File › Open Model… to load a .gltf or .glb");
+        return;
+    }
+    let baking = core.smart.job.is_some();
+
+    panel(ui, "bake_maps", "Mesh Maps", true, |ui| {
+        let st = &mut core.smart.settings;
+        ui.add_enabled_ui(!baking, |ui| {
+            prop_row(ui, "Resolution", |ui| {
+                egui::ComboBox::from_id_salt("bake_res")
+                    .width(ui.available_width())
+                    .selected_text(format!("{} px", st.resolution))
+                    .show_ui(ui, |ui| {
+                        for r in [256, 512, 1024, 2048] {
+                            ui.selectable_value(&mut st.resolution, r, format!("{r} px"));
+                        }
+                    });
+            });
+            prop_row(ui, "AO Rays", |ui| {
+                egui::ComboBox::from_id_salt("bake_rays")
+                    .width(ui.available_width())
+                    .selected_text(st.ao_rays.to_string())
+                    .show_ui(ui, |ui| {
+                        for r in [16, 32, 64, 128] {
+                            ui.selectable_value(&mut st.ao_rays, r, r.to_string());
+                        }
+                    });
+            });
+            prop_field(ui, "AO Distance", &mut st.ao_distance, 0.02..=0.5, Fmt::num(3))
+                .on_hover_text("How far an occluder still darkens, relative to the model's size");
+            prop_field(ui, "Edge Width", &mut st.edge_width, 0.002..=0.08, Fmt::num(4).log())
+                .on_hover_text("Width of the band the edge and cavity masks see, relative to the model's size");
+        });
+        ui.add_space(2.0);
+        if let Some(job) = core.smart.job.as_ref() {
+            let frac = job.progress.fraction();
+            let mut cancel = false;
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::ProgressBar::new(frac)
+                        .desired_width(ui.available_width() - 70.0)
+                        .show_percentage(),
+                );
+                cancel = crate::ui_kit::button(ui, "Cancel", crate::ui_kit::Btn::Normal).clicked();
+            });
+            if cancel {
+                job.progress.cancel();
+            }
+        } else {
+            let note = match core.smart.maps.as_ref() {
+                None => "Not baked yet".to_string(),
+                Some(m) if m.settings != core.smart.settings => {
+                    "Settings changed — rebake to use them".to_string()
+                }
+                Some(m) => format!("Baked at {} px", m.width),
+            };
+            let label = if core.smart.maps.is_some() { "Rebake" } else { "Bake Mesh Maps" };
+            if wide_button(ui, label)
+                .on_hover_text("Bake ambient occlusion, curvature, thickness, normal and position maps from the mesh")
+                .clicked()
+            {
+                start_bake(core, false);
+            }
+            crate::ui_kit::hint(ui, &note);
+        }
+        smart_bake_preview(ui, core);
+    });
+
+    let mut apply = false;
+    let mut bake_and_apply = false;
+    panel(ui, "bake_material", "Smart Material", true, |ui| {
+        let sm = &mut core.smart;
+        let mut pick = None;
+        prop_row(ui, "Preset", |ui| {
+            egui::ComboBox::from_id_salt("smart_preset")
+                .width(ui.available_width())
+                .selected_text(sm.library.get(sm.selected).map_or("", |m| m.name.as_str()))
+                .show_ui(ui, |ui| {
+                    for (i, m) in sm.library.iter().enumerate() {
+                        let label = if m.builtin {
+                            m.name.clone()
+                        } else {
+                            format!("{} (yours)", m.name)
+                        };
+                        if ui.selectable_label(i == sm.selected, label).clicked() {
+                            pick = Some(i);
+                        }
+                    }
+                });
+        });
+        if let Some(i) = pick {
+            sm.select(i);
+        }
+        if sm.draft != sm.library[sm.selected] {
+            prop_row(ui, "", |ui| {
+                crate::ui_kit::hint(ui, "Edited");
+                if crate::ui_kit::button(ui, "Revert", crate::ui_kit::Btn::Normal).clicked() {
+                    let i = sm.selected;
+                    sm.select(i);
+                }
+            });
+        }
+        ui.add_space(4.0);
+        smart_draft_editor(ui, &mut sm.draft);
+        ui.add_space(6.0);
+
+        let ready = sm.maps.is_some();
+        ui.add_enabled_ui(!baking, |ui| {
+            let (text, hint) = if ready {
+                ("Apply to Model", "Add this material's layers above the active layer")
+            } else {
+                ("Bake & Apply", "Bake the mesh maps first, then add the layers")
+            };
+            if crate::ui_kit::button_wide(ui, text, crate::ui_kit::Btn::Accent)
+                .on_hover_text(hint)
+                .clicked()
+            {
+                if ready {
+                    apply = true;
+                } else {
+                    bake_and_apply = true;
+                }
+            }
+        });
+
+        ui.add_space(6.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), crate::ui_kit::ROW_H),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                if crate::ui_kit::button(ui, "Save Preset", crate::ui_kit::Btn::Normal).clicked() {
+                    save_smart_preset(sm, &mut core.status);
+                }
+                ui.add(
+                    crate::ui_kit::text_line(&mut sm.save_name)
+                        .desired_width(ui.available_width())
+                        .hint_text("Preset name"),
+                );
+            },
+        );
+        let selected_is_user = sm.library.get(sm.selected).is_some_and(|m| !m.builtin);
+        if selected_is_user {
+            let text = if sm.confirm_delete {
+                "Confirm delete?"
+            } else {
+                "Delete preset"
+            };
+            let kind = if sm.confirm_delete {
+                crate::ui_kit::Btn::Danger
+            } else {
+                crate::ui_kit::Btn::Normal
+            };
+            if crate::ui_kit::button(ui, text, kind).clicked() {
+                if sm.confirm_delete {
+                    let name = sm.library[sm.selected].name.clone();
+                    match crate::smart::delete_user_material(&smart_presets_dir(), &name) {
+                        Ok(()) => {
+                            sm.library = smart_library();
+                            sm.select(0);
+                            core.status = format!("Deleted preset {name}");
+                        }
+                        Err(e) => core.status = format!("Could not delete {name}: {e}"),
+                    }
+                } else {
+                    sm.confirm_delete = true;
+                }
+            }
+        }
+    });
+    if apply {
+        apply_smart_material(core);
+    } else if bake_and_apply {
+        start_bake(core, true);
+    }
+}
+
+/// Saves the draft under the name in the save box, refusing built-in names
+/// (they would shadow the shipped preset on the next launch).
+fn save_smart_preset(sm: &mut SmartState, status: &mut String) {
+    let name = sm.save_name.trim().to_string();
+    if name.is_empty() {
+        *status = "Name the preset before saving".to_string();
+        return;
+    }
+    if sm
+        .library
+        .iter()
+        .any(|m| m.builtin && m.name.eq_ignore_ascii_case(&name))
+    {
+        *status = format!("{name} is a built-in preset; save under another name");
+        return;
+    }
+    let mut m = sm.draft.clone();
+    m.name = name.clone();
+    match crate::smart::save_user_material(&smart_presets_dir(), &m) {
+        Ok(_) => {
+            sm.library = smart_library();
+            let i = sm.library.iter().position(|l| l.name == name).unwrap_or(0);
+            sm.select(i);
+            *status = format!("Saved preset {name}");
+        }
+        Err(e) => *status = format!("Could not save {name}: {e}"),
+    }
+}
+
+fn smart_bake_preview(ui: &mut Ui, core: &mut Core) {
+    let Some(maps) = core.smart.maps.clone() else {
+        return;
+    };
+    let sm = &mut core.smart;
+    ui.add_space(4.0);
+    egui::ComboBox::from_id_salt("bake_preview_map")
+        .width(ui.available_width())
+        .selected_text(sm.preview_map.name())
+        .show_ui(ui, |ui| {
+            for m in crate::bake::BakedMap::ALL {
+                ui.selectable_value(&mut sm.preview_map, m, m.name());
+            }
+        });
+    let key = Arc::as_ptr(&maps) as usize;
+    let stale = !matches!(&sm.preview, Some((m, k, _)) if *m == sm.preview_map && *k == key);
+    if stale {
+        let image = ColorImage::from_rgba_unmultiplied(
+            [maps.width as usize, maps.height as usize],
+            &maps.preview_rgba(sm.preview_map),
+        );
+        let tex = ui
+            .ctx()
+            .load_texture("bake_preview", image, egui::TextureOptions::LINEAR);
+        sm.preview = Some((sm.preview_map, key, tex));
+    }
+    if let Some((_, _, tex)) = &sm.preview {
+        let side = ui.available_width().min(256.0);
+        ui.add(egui::Image::new(tex).fit_to_exact_size(egui::vec2(side, side)));
+    }
+}
+
+/// Editor for a smart material's layers: colour, material, and the mask
+/// terms and breakup that place it.
+fn smart_draft_editor(ui: &mut Ui, draft: &mut crate::smart::SmartMaterial) {
+    use crate::smart::{MaskSource, MaskTerm, SmartLayer};
+    use crate::ui_kit::{prop_field, prop_row, Fmt};
+    let pal = UiPalette::of(ui);
+    let mut remove_layer = None;
+    for (li, layer) in draft.layers.iter_mut().enumerate() {
+        ui.push_id(li, |ui| {
+            // A Blender-style sub-panel per material layer.
+            let title = layer.name.clone();
+            crate::ui_kit::panel(ui, &format!("smart_layer_{li}"), &title, false, |ui| {
+                    prop_row(ui, "Name", |ui| {
+                        ui.add(crate::ui_kit::text_line(&mut layer.name).desired_width(ui.available_width()));
+                    });
+                    prop_row(ui, "Color", |ui| {
+                        let [r, g, b] = layer.color;
+                        let mut c = egui::Color32::from_rgb(r, g, b);
+                        if ui.color_edit_button_srgba(&mut c).changed() {
+                            layer.color = [c.r(), c.g(), c.b()];
+                        }
+                    });
+                    prop_row(ui, "Blend", |ui| {
+                        let mut mode = crate::io::BlendMode::from_byte(layer.blend);
+                        egui::ComboBox::from_id_salt("blend")
+                            .width(ui.available_width())
+                            .selected_text(mode.name())
+                            .show_ui(ui, |ui| {
+                                for m in crate::io::BlendMode::ALL {
+                                    ui.selectable_value(&mut mode, m, m.name());
+                                }
+                            });
+                        layer.blend = mode.to_byte();
+                    });
+                    prop_field(ui, "Opacity", &mut layer.opacity, 0.0..=1.0, Fmt::pct());
+                    prop_field(ui, "Roughness", &mut layer.roughness, 0.03..=1.0, Fmt::num(2).log());
+                    prop_field(ui, "Metallic", &mut layer.metallic, 0.0..=1.0, Fmt::num(2));
+                    prop_field(ui, "Height", &mut layer.height, -1.0..=1.0, Fmt::num(2));
+
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new("Mask").color(pal.chrome_text_weak));
+                    let mut remove_term = None;
+                    for (ti, term) in layer.terms.iter_mut().enumerate() {
+                        ui.push_id(ti, |ui| {
+                            ui.horizontal(|ui| {
+                                egui::ComboBox::from_id_salt("source")
+                                    .selected_text(term.source.name())
+                                    .show_ui(ui, |ui| {
+                                        for s in MaskSource::ALL {
+                                            ui.selectable_value(&mut term.source, s, s.name());
+                                        }
+                                    });
+                                crate::ui_kit::check(ui, &mut term.invert, "Invert");
+                                if crate::ui_kit::button(ui, "✕", crate::ui_kit::Btn::Normal)
+                                    .on_hover_text("Remove term")
+                                    .clicked()
+                                {
+                                    remove_term = Some(ti);
+                                }
+                            });
+                            if term.source != MaskSource::Uniform {
+                                prop_field(ui, "From", &mut term.low, 0.0..=1.0, Fmt::num(2));
+                                prop_field(ui, "To", &mut term.high, 0.0..=1.0, Fmt::num(2));
+                            }
+                        });
+                    }
+                    if let Some(ti) = remove_term {
+                        layer.terms.remove(ti);
+                    }
+                    if layer.terms.len() < 8
+                        && crate::ui_kit::button(ui, "+ Term", crate::ui_kit::Btn::Normal)
+                            .on_hover_text("Multiply in another mask source")
+                            .clicked()
+                    {
+                        layer
+                            .terms
+                            .push(MaskTerm::new(MaskSource::Occlusion, 0.2, 0.8));
+                    }
+
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new("Breakup").color(pal.chrome_text_weak));
+                    let b = &mut layer.breakup;
+                    prop_field(ui, "Amount", &mut b.amount, 0.0..=1.0, Fmt::num(2))
+                        .on_hover_text("How much world-space noise eats into the mask");
+                    ui.add_enabled_ui(b.amount > 0.0, |ui| {
+                        prop_field(ui, "Scale", &mut b.scale, 0.5..=64.0, Fmt::num(1).log());
+                        prop_row(ui, "Seed", |ui| {
+                            ui.add(egui::DragValue::new(&mut b.seed));
+                        });
+                    });
+                    ui.add_space(2.0);
+                    if crate::ui_kit::button(ui, "Remove layer", crate::ui_kit::Btn::Normal).clicked() {
+                        remove_layer = Some(li);
+                    }
+                });
+        });
+    }
+    if let Some(li) = remove_layer {
+        draft.layers.remove(li);
+    }
+    if draft.layers.len() < 16 && crate::ui_kit::button(ui, "+ Layer", crate::ui_kit::Btn::Normal).clicked() {
+        draft
+            .layers
+            .push(SmartLayer::new("New layer", [200, 200, 200]));
+    }
+}
+
 fn finish_texture_change(core: &mut Core, status: String) {
     core.stroke = None;
     core.stroke_2d = None;
@@ -3213,58 +3850,22 @@ fn flush_paint_edit(core: &mut Core) {
             if let Some(m) = core.mesh.as_mut() {
                 m.dirty = None;
             }
+            let (x1, y1) = (rx + rw - 1, ry + rh - 1);
+            core.material_region = Some(match core.material_region {
+                Some((a, b, c, d)) => (a.min(rx), b.min(ry), c.max(x1), d.max(y1)),
+                None => (rx, ry, x1, y1),
+            });
         } else {
             core.preview_patch = None;
             core.needs_texture_upload = true;
+            core.needs_material_upload = true;
         }
     } else {
         core.preview_patch = None;
         core.needs_texture_upload = true;
+        core.needs_material_upload = true;
     }
     core.preview_gen += 1;
-    core.needs_material_upload = true;
-}
-
-struct PixForgeTabViewer<'a> {
-    core: &'a mut Core,
-}
-
-impl TabViewer for PixForgeTabViewer<'_> {
-    type Tab = Panel;
-
-    fn id(&mut self, tab: &mut Panel) -> Id {
-        Id::new(tab.title())
-    }
-
-    fn title(&mut self, tab: &mut Panel) -> WidgetText {
-        tab.title().into()
-    }
-
-    fn ui(&mut self, ui: &mut Ui, tab: &mut Panel) {
-        let core: &mut Core = self.core;
-        match tab {
-            // Viewport and Texture manage their own full-size / pan-zoom
-            // canvases, and Brushes/Prefs scroll internally already.
-            Panel::Viewport => viewport_ui(ui, core),
-            Panel::Texture => texture_ui(ui, core),
-            Panel::Brushes => brushes_ui(ui, core),
-            Panel::Preferences => prefs_ui(ui, core),
-            // Everything else gets a uniform vertical scroll so long panels
-            // never clip — a single place to keep that behavior consistent.
-            panel => {
-                egui::ScrollArea::vertical()
-                    .id_salt(panel.title())
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| match panel {
-                        Panel::Channels => channels_ui(ui, core),
-                        Panel::Layers => layers_ui(ui, core),
-                        Panel::Lighting => lighting_ui(ui, core),
-                        Panel::Palette => palette_ui(ui, core),
-                        _ => {}
-                    });
-            }
-        }
-    }
 }
 
 fn viewport_ui(ui: &mut Ui, core: &mut Core) {
@@ -3282,9 +3883,9 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
     if ui.rect_contains_pointer(full_rect) && pressed_tools {
         core.show_tool_strip = !core.show_tool_strip;
         core.status = if core.show_tool_strip {
-            "In-viewport tools: on (toggle: Preferences)".to_string()
+            "Toolbar shown".to_string()
         } else {
-            "In-viewport tools: off (toggle: Preferences)".to_string()
+            "Toolbar hidden".to_string()
         };
     }
     let bind_overlay = *core.shortcuts.get(ShortcutAction::ToggleOverlayBar);
@@ -3294,61 +3895,26 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
             .ctx()
             .input_mut(|i| i.consume_key(bind_overlay.modifiers_of(), bind_overlay.key_of()));
     if ui.rect_contains_pointer(full_rect) && pressed_overlay {
-        core.show_vp_overlay_bar = !core.show_vp_overlay_bar;
-        core.status = if core.show_vp_overlay_bar {
-            "UV overlay bar: pinned".to_string()
+        core.show_uv_checker_3d = !core.show_uv_checker_3d;
+        core.status = if core.show_uv_checker_3d {
+            "UV checker: on".to_string()
         } else {
-            "UV overlay bar: hidden".to_string()
+            "UV checker: off".to_string()
         };
     }
 
-    // Blender-style T-bar: a slim vertical tool strip floating over the
-    // viewport's left edge (translucent, rounded, toggled with T). It slides
-    // in/out horizontally. The 3D scene renders under the *whole* viewport
-    // (including beneath the strip), so the strip reads as translucency over
-    // the image. Its backdrop is sized to the buttons and only that box blocks
-    // pointer interaction.
-    let target = if core.show_tool_strip { 1.0 } else { 0.0 };
-    if (core.tool_strip_anim - target).abs() > 1e-3 {
-        let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1);
-        // Linear-in-time ramp to the target. A constant-speed slide (rather
-        // than an exponential settle) guarantees the bar always clears the
-        // viewport edge — it never stalls half-visible.
-        let dir = if target > core.tool_strip_anim {
-            1.0
-        } else {
-            -1.0
-        };
-        core.tool_strip_anim = (core.tool_strip_anim + dir * dt / STRIP_ANIM_S).clamp(0.0, 1.0);
-        ui.ctx().request_repaint();
-    }
-    let anim = core.tool_strip_anim;
-    let strip_rect = tool_strip_rect(full_rect.min, anim);
+    // The tools live in the app's toolbar now; nothing floats over the view.
+    let strip_rect = egui::Rect::NOTHING;
 
     // Top-right corner: the navigation gizmo (six orthographic axis views + a
-    // perspective home hub, left of the overlay pin which is now smaller).
-    // Pointer gating is precise — only a small radius around each dot/hub
-    // blocks painting, so the rest of the corner stays paintable.
-    let pin_rect = egui::Rect::from_min_size(
-        egui::pos2(full_rect.right() - 30.0, full_rect.top() + 10.0),
-        egui::vec2(20.0, 20.0),
-    );
+    // perspective home hub). Pointer gating is precise — only a small radius
+    // around each dot/hub blocks painting, so the rest of the corner stays
+    // paintable. (The overlay toggles live in the workspace header now.)
     let gizmo_size = 84.0;
     let gizmo_rect = egui::Rect::from_min_size(
-        egui::pos2(pin_rect.left() - 8.0 - gizmo_size, full_rect.top() + 6.0),
+        egui::pos2(full_rect.right() - 10.0 - gizmo_size, full_rect.top() + 8.0),
         egui::vec2(gizmo_size, gizmo_size),
     );
-    let vp_bar_anchor = egui::Rect::from_min_max(
-        egui::pos2(full_rect.right() - 420.0, full_rect.top() + 8.0),
-        egui::pos2(gizmo_rect.left() - 8.0, full_rect.top() + 48.0),
-    );
-    let vp_bar_active = core.show_vp_overlay_bar
-        && ui
-            .input(|i| i.pointer.hover_pos())
-            .is_some_and(|p| vp_bar_anchor.contains(p));
-    let vp_toggle_active = ui
-        .input(|i| i.pointer.hover_pos())
-        .is_some_and(|p| pin_rect.contains(p) || vp_bar_anchor.contains(p));
     let nav = core.viewport.as_ref().map(|vp| {
         nav_gizmo_build(
             &vp.camera,
@@ -3440,8 +4006,6 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
     let rect = full_rect;
     let hovered = ui.rect_contains_pointer(rect)
         && !ui.rect_contains_pointer(strip_rect)
-        && !vp_bar_active
-        && !vp_toggle_active
         && !gizmo_active;
 
     if core.needs_fit {
@@ -3511,9 +4075,11 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
         }
     }
 
-    // RMB pops up the brush menu (color for now, brush types later).
-    let secondary_clicked = ui.input(|i| i.pointer.secondary_clicked());
-    if hovered && !navigating && secondary_clicked && !core.brush_menu_open {
+    // RMB pops up the brush menu on press (like Blender), not on release:
+    // waiting for a "click" made it feel slow and ignored presses that moved
+    // a few pixels or were held a moment.
+    let secondary_pressed = ui.input(|i| i.pointer.secondary_pressed());
+    if hovered && !navigating && secondary_pressed && !core.brush_menu_open {
         if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
             core.brush_menu_open = true;
             core.brush_menu_pos = Some(pos);
@@ -3527,15 +4093,66 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
     // (read-only) picker, but reject paint / erase / fill.
     let edits_locked =
         core.active_tool != 3 && core.mesh.as_ref().map(active_layer_locked).unwrap_or(false);
+    // The press must have *started* over the view: a drag that began on a
+    // header field or a panel and ends over the model must not paint.
+    // A quick click can arrive whole in one frame (press and release queued
+    // while the app was idle): egui then reports neither `primary_down` nor
+    // a `press_origin`, and the click painted nothing. Treat it as a stroke
+    // of one dab, started where the click is.
+    let quick_click = ui.input(|i| {
+        i.pointer.button_pressed(egui::PointerButton::Primary)
+            && i.pointer.button_released(egui::PointerButton::Primary)
+    });
+    let pressed_here = ui.input(|i| {
+        i.pointer.press_origin().is_some_and(|p| rect.contains(p))
+            || (quick_click && i.pointer.interact_pos().is_some_and(|p| rect.contains(p)))
+    });
+    // A decal layer's pixels come from its projection: LMB moves the decal.
+    let decal_tool = decals::active(core);
+    if decal_tool {
+        decals::viewport_input(
+            ui,
+            rect,
+            core,
+            hovered && pressed_here && !navigating && !core.brush_menu_open,
+        );
+    }
     if hovered
+        && pressed_here
         && !navigating
         && !core.brush_menu_open
         && !edits_locked
-        && ui.input(|i| i.pointer.primary_down())
+        && !decal_tool
+        && (quick_click || ui.input(|i| i.pointer.primary_down()))
     {
         if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
             let mut painted = false;
             let mut picked: Option<[u8; 4]> = None;
+            // A brush or fill press on the model: make sure it lands on the
+            // right layer (the chosen material's, or a colour layer).
+            if core.stroke.is_none() && matches!(core.active_tool, 0 | 2) {
+                let on_model = core
+                    .viewport
+                    .as_ref()
+                    .zip(core.mesh.as_ref())
+                    .is_some_and(|(vp, mesh)| {
+                        let (x, y) = viewport_ndc(pos.x, pos.y, rect);
+                        let (o, d) = vp.camera.ray(x, y);
+                        crate::paint::mesh_raycast(mesh, o, d).is_some()
+                    });
+                if on_model {
+                    ensure_paint_layer(core);
+                }
+            }
+            // Mask painting lays white (reveal) and erases to hide; the brush
+            // colour is swapped back right after this block.
+            let paint_mask = painting_mask(core);
+            let brush_color = core.brush.color;
+            if paint_mask {
+                core.brush.color = MASK_PAINT;
+            }
+            let mirror = core.symmetry;
+            let mirror_center = core.center;
             {
                 let vp = core.viewport.as_ref();
                 let mesh = core.mesh.as_mut();
@@ -3559,11 +4176,13 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
                                 let accel = if core.active_tool == 2 {
                                     None
                                 } else {
-                                    Some(crate::paint::StampAccel::with_isolation(
+                                    let mut a = crate::paint::StampAccel::with_isolation(
                                         mesh,
                                         None,
                                         core.split_lock.then_some(hit.triangle),
-                                    ))
+                                    );
+                                    a.surface_reach = core.surface_reach;
+                                    Some(a)
                                 };
                                 // Pattern-locked texture strokes pin a tiled seamless
                                 // fill to the click point through the captured
@@ -3672,6 +4291,7 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
                                     stroke_alpha,
                                     pattern,
                                     unwrap,
+                                    unwrap_upload: None,
                                     island: None,
                                 });
                             }
@@ -3766,34 +4386,54 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
                                     } else {
                                         crate::paint::mesh_raycast(mesh, o, d)
                                     };
-                                    if let Some(hi) = rayhit {
-                                        let world_r = screen_to_world_radius(
-                                            &vp.camera,
-                                            hi.position,
-                                            core.brush.size,
-                                            rect,
-                                            w,
-                                            h,
-                                        );
-                                        crate::paint::apply_brush_stamp(
-                                            mesh,
-                                            hi.position,
-                                            world_r,
-                                            o,
-                                            d,
-                                            if is_rect {
-                                                Some((world_r, world_r))
-                                            } else {
-                                                None
-                                            },
-                                            &core.brush,
-                                            st.accel.as_ref(),
-                                            st.stroke_alpha.as_deref_mut(),
-                                            st.pattern.as_ref(),
-                                            st.unwrap.as_ref(),
-                                        );
-                                        painted = true;
+                                    let Some(hi) = rayhit else { continue };
+                                    // The brush's world radius comes from the
+                                    // real dab, so its mirror images match it
+                                    // even where they face the camera at a
+                                    // different distance.
+                                    let world_r = screen_to_world_radius(
+                                        &vp.camera,
+                                        hi.position,
+                                        core.brush.size,
+                                        rect,
+                                        w,
+                                        h,
+                                    );
+                                    // Symmetry casts the dab's ray mirrored
+                                    // across the model's centre planes: the
+                                    // mirrored "camera" sees the far side the
+                                    // way this one sees the near side, so the
+                                    // occlusion and facing gates agree.
+                                    let mirrored = mirrored_rays(mirror, mirror_center, o, d)
+                                        .into_iter()
+                                        .filter_map(|(mo, md)| {
+                                            crate::paint::mesh_raycast(mesh, mo, md)
+                                                .map(|mh| (mh.position, mo, md))
+                                        });
+                                    let targets: Vec<_> =
+                                        std::iter::once((hi.position, o, d)).chain(mirrored).collect();
+                                    for (at, ro, rd) in targets {
+                                        on_paint_target(mesh, paint_mask, |mesh| {
+                                            crate::paint::apply_brush_stamp(
+                                                mesh,
+                                                at,
+                                                world_r,
+                                                ro,
+                                                rd,
+                                                if is_rect {
+                                                    Some((world_r, world_r))
+                                                } else {
+                                                    None
+                                                },
+                                                &core.brush,
+                                                st.accel.as_ref(),
+                                                st.stroke_alpha.as_deref_mut(),
+                                                st.pattern.as_ref(),
+                                                st.unwrap.as_ref(),
+                                            )
+                                        });
                                     }
+                                    painted = true;
                                 }
                             }
                             2 if began => {
@@ -3811,13 +4451,15 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
                                 // previous pass just recoloured and blend again, so
                                 // the region would creep outward continuously while
                                 // held. A fill is one press, one flood.
-                                crate::paint::fill_region(
-                                    mesh,
-                                    &hit,
-                                    core.brush.color,
-                                    core.brush.opacity,
-                                    core.fill_tolerance,
-                                );
+                                on_paint_target(mesh, paint_mask, |mesh| {
+                                    crate::paint::fill_region(
+                                        mesh,
+                                        &hit,
+                                        core.brush.color,
+                                        core.brush.opacity,
+                                        core.fill_tolerance,
+                                    )
+                                });
                                 painted = true;
                             }
                             3 => {
@@ -3829,6 +4471,9 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
                         }
                     }
                 }
+            }
+            if paint_mask {
+                core.brush.color = brush_color;
             }
             if let Some(c) = picked {
                 core.brush.color = c;
@@ -3871,10 +4516,31 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
     // one upload per ~30 ms (the albedo region upload above stays per-dab), so
     // drawing frames stay cheap. When the stroke ends the pending upload
     // flushes immediately.
+    // Painted texels only: composite and upload just their rect of the
+    // three material maps (falls back to the full rebuild below if the GPU
+    // textures aren't there yet).
+    if !core.needs_material_upload {
+        if let Some((x0, y0, x1, y1)) = core.material_region {
+            let done = core.mesh.as_ref().is_some_and(|m| {
+                let (fw, fh) = m
+                    .layers
+                    .iter()
+                    .find(|l| l.visible && l.opacity > 0.0)
+                    .map_or((0, 0), |l| (l.texture.width, l.texture.height));
+                m.flattened_maps_region(x0, y0, x1 - x0 + 1, y1 - y0 + 1)
+                    .is_some_and(|maps| core.renderer.update_maps_region(&maps, x0, y0, fw, fh))
+            });
+            if !done {
+                core.needs_material_upload = true;
+            }
+            core.material_region = None;
+        }
+    }
     if core.needs_material_upload {
         let due =
             core.stroke.is_none() || core.last_material_upload.elapsed().as_millis() as u64 >= 30;
         if due {
+            core.material_region = None;
             let material_map = core
                 .mesh
                 .as_ref()
@@ -3929,14 +4595,23 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
     // unwrap of the hover pose keeps the preview glued to the cursor. The
     // shader interpolates these vertex phases per fragment, mirroring the
     // per-texel CPU phase on the very same triangles.
-    let overlay_phases: Option<Vec<f32>> = {
-        let anchored = core.brush.pattern_lock == crate::brush::PatternLock::Aligned
-            && core.brush.kind == crate::brush::FootprintKind::Sprite
-            && core.brush.sprite.is_some();
-        if !anchored || !hovered || navigating || core.brush_menu_open {
+    // The cursor's phase field: the GPU buffer (built once per unwrap and
+    // shared, so the renderer re-uploads it only when it changes) and the
+    // phase origin a stamp-mode dab subtracts (its centre).
+    let overlay_phases: Option<(std::sync::Arc<Vec<f32>>, [f32; 2])> = {
+        let sprite_brush = core.brush.kind == crate::brush::FootprintKind::Sprite
+            && core.brush.sprite.is_some()
+            && matches!(core.active_tool, 0 | 1);
+        let anchored =
+            sprite_brush && core.brush.pattern_lock == crate::brush::PatternLock::Aligned;
+        // Rubber-stamp texture dabs preview the same continuous per-dab field
+        // the stamp paints with (`paint::dab_unwrap`), centred on the cursor.
+        let dab = sprite_brush && !anchored;
+        if !(anchored || dab) || !hovered || navigating || core.brush_menu_open {
             None
         } else {
-            ui.input(|i| i.pointer.hover_pos()).and_then(|p| {
+            let hover_pos = ui.input(|i| i.pointer.hover_pos());
+            let hit = hover_pos.and_then(|p| {
                 let vp = core.viewport.as_ref()?;
                 let mesh = core.mesh.as_ref()?;
                 let (nx, ny) = viewport_ndc(p.x, p.y, rect);
@@ -3944,76 +4619,105 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
                 let hit = crate::paint::mesh_raycast(mesh, o, d)?;
                 let r =
                     screen_to_world_radius(&vp.camera, hit.position, core.brush.size, rect, w, h);
-                // Live aligned sprite stroke: the cursor previews the
-                // stroke's own geodesic unwrap (the exact seam being
-                // painted) while it covers the cursor, mirroring the CPU
-                // fallback beyond the patch.
-                let live = match &core.stroke {
-                    Some(st) => match (&st.pattern, &st.unwrap) {
-                        (Some(crate::brush::PatternAnchor::Surface { pos, .. }), Some(u)) => {
-                            Some((*pos, u.clone()))
+                Some((hit, d, r))
+            });
+            match (hit, core.mesh.as_ref()) {
+                (Some((hit, d, r)), Some(mesh)) => {
+                    let n_verts = mesh.positions.len();
+                    // Live aligned sprite stroke: the cursor previews the
+                    // stroke's own geodesic unwrap (the exact seam being
+                    // painted) while it covers the cursor.
+                    let live = core.stroke.as_mut().and_then(|st| {
+                        let apos = match (&st.pattern, &st.unwrap) {
+                            (Some(crate::brush::PatternAnchor::Surface { pos, .. }), Some(_)) => {
+                                *pos
+                            }
+                            _ => return None,
+                        };
+                        let u = st.unwrap.as_ref()?;
+                        if (hit.position - apos).length() > u.radius() {
+                            return Some(None);
                         }
-                        _ => None,
-                    },
-                    None => None,
-                };
-                if let Some((apos, u)) = &live {
-                    if (hit.position - *apos).length() <= u.radius() {
-                        return Some(u.upload(mesh.positions.len()));
+                        let buf = st
+                            .unwrap_upload
+                            .get_or_insert_with(|| std::sync::Arc::new(u.upload(n_verts)))
+                            .clone();
+                        Some(Some((buf, [0.0, 0.0])))
+                    });
+                    if let Some(l) = live {
+                        l
+                    } else {
+                        // Hover: a throttled unwrap of the hover pose keeps
+                        // the preview glued to the cursor. Rebuilt when the
+                        // cursor crosses into a new triangle, wanders half
+                        // the brush radius, or ages past the throttle.
+                        let now = std::time::Instant::now();
+                        let fresh = match &core.hover_unwrap {
+                            Some((at, tri, pos, _, _)) => {
+                                *tri != hit.triangle as u32
+                                    || (*pos - hit.position).length() > r * 0.5
+                                    || now.duration_since(*at)
+                                        >= std::time::Duration::from_millis(100)
+                            }
+                            None => true,
+                        };
+                        if fresh {
+                            let axes = if dab {
+                                crate::paint::stable_frame(
+                                    &mesh.positions,
+                                    &mesh.indices,
+                                    hit.triangle,
+                                )
+                            } else {
+                                Some(crate::paint::brush_axes(
+                                    &mesh.positions,
+                                    &mesh.indices,
+                                    hit.position,
+                                    r,
+                                    d,
+                                    None,
+                                ))
+                            };
+                            core.hover_unwrap = axes.and_then(|(axis_u, axis_v)| {
+                                let u = crate::paint::surface_unwrap(
+                                    &mesh.positions,
+                                    &mesh.indices,
+                                    hit.position,
+                                    axis_u,
+                                    axis_v,
+                                    hit.triangle,
+                                    2.5 * r,
+                                )?;
+                                let buf = std::sync::Arc::new(u.upload(n_verts));
+                                Some((now, hit.triangle as u32, hit.position, u, buf))
+                            });
+                        }
+                        core.hover_unwrap.as_ref().and_then(|(_, _, pos, u, buf)| {
+                            if (hit.position - *pos).length() > u.radius() {
+                                return None;
+                            }
+                            // A dab's phase origin is its centre: the shader
+                            // subtracts the phase under the cursor.
+                            let origin = if dab {
+                                u.phase_at(
+                                    &mesh.positions,
+                                    &mesh.indices,
+                                    hit.triangle,
+                                    hit.position,
+                                )
+                                .unwrap_or_default()
+                            } else {
+                                glam::Vec2::ZERO
+                            };
+                            Some((buf.clone(), [origin.x, origin.y]))
+                        })
                     }
-                    return None;
                 }
-                // Hover: a throttled unwrap of the hover pose keeps the
-                // preview glued to the cursor. Rebuilt when the cursor
-                // crosses into a new triangle, wanders the brush radius,
-                // or the field ages past the throttle window.
-                let (axis_u, axis_v) = crate::paint::brush_axes(
-                    &mesh.positions,
-                    &mesh.indices,
-                    hit.position,
-                    r,
-                    d,
-                    None,
-                );
-                let now = std::time::Instant::now();
-                let fresh = match &core.hover_unwrap {
-                    Some((at, tri, pos, _)) => {
-                        *tri != hit.triangle as u32
-                            || (*pos - hit.position).length() > r * 0.5
-                            || now.duration_since(*at) >= std::time::Duration::from_millis(100)
-                    }
-                    None => true,
-                };
-                let hover = if fresh {
-                    let u = crate::paint::surface_unwrap(
-                        &mesh.positions,
-                        &mesh.indices,
-                        hit.position,
-                        axis_u,
-                        axis_v,
-                        hit.triangle,
-                        2.5 * r,
-                    );
-                    core.hover_unwrap = u
-                        .clone()
-                        .map(|uu| (now, hit.triangle as u32, hit.position, uu));
-                    (hit.position, u)
-                } else {
-                    let u = core.hover_unwrap.as_ref().map(|(_, _, _, uu)| uu.clone());
-                    let anchor_pos = core
-                        .hover_unwrap
-                        .as_ref()
-                        .map(|(_, _, pos, _)| *pos)
-                        .unwrap_or(hit.position);
-                    (anchor_pos, u)
-                };
-                hover
-                    .1
-                    .filter(|u| (hit.position - hover.0).length() <= u.radius())
-                    .map(|u| u.upload(mesh.positions.len()))
-            })
+                _ => None,
+            }
         }
     };
+
     core.renderer.brush_overlay = {
         // 0 = round, 1 = square, 2 = diamond, 3 = texture-sprite. Rect tools
         // stamp a square footprint, so they get the square mask regardless of
@@ -4033,7 +4737,7 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
             },
             _ => None,
         };
-        if overlay_shape.is_some() && hovered && !navigating && !core.brush_menu_open {
+        if overlay_shape.is_some() && hovered && !navigating && !core.brush_menu_open && !decal_tool {
             let pos = ui.input(|i| i.pointer.hover_pos());
             pos.and_then(|p| {
                 let vp = core.viewport.as_ref()?;
@@ -4094,17 +4798,25 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
                         radius: r,
                         shape,
                         window: window_code(core.brush.texture_window),
-                        color: [
-                            core.brush.color[0] as f32 / 255.0,
-                            core.brush.color[1] as f32 / 255.0,
-                            core.brush.color[2] as f32 / 255.0,
-                            0.23,
-                        ],
+                        // rgb: the colour the stroke lays down (the eraser
+                        // previews as a dark scrim: it removes paint). a: the
+                        // outline width as a fraction of the radius, ~1.5px.
+                        color: {
+                            let c = if core.active_tool == 1 {
+                                [0.08, 0.08, 0.08]
+                            } else {
+                                core.brush.color.map(|v| v as f32 / 255.0)[..3]
+                                    .try_into()
+                                    .unwrap_or([1.0; 3])
+                            };
+                            [c[0], c[1], c[2], (1.5 / core.brush.size.max(1.0)).min(0.5)]
+                        },
                         rotation: core.brush.rotation,
                         flip_x: core.brush.flip_x,
                         flip_y: core.brush.flip_y,
                         anchor,
-                        phases: overlay_phases,
+                        phase_origin: overlay_phases.as_ref().map_or([0.0; 2], |p| p.1),
+                        phases: overlay_phases.map(|p| p.0),
                     }
                 })
             })
@@ -4131,27 +4843,23 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
         }
     }
 
-    // Left-edge vertical tool strip (drawn on top of the render, Blender-style).
-    // Hidden when the slide animation has fully exited.
-    if core.tool_strip_anim > 0.001 {
-        view_tool_strip(ui, core, strip_rect);
-    }
-
     // Top-edge horizontal overlay bar (UV checker / grid toggles) + its
     // visibility button, floating over the render like the T-bar floats over
     // the left edge. The bar only draws while explicitly pinned.
-    if core.show_vp_overlay_bar {
-        vp_overlay_bar(ui, core, vp_bar_anchor, full_rect);
-    }
-    vp_overlay_toggle(ui, core, pin_rect);
     viewport_nav_gizmo(ui, core, gizmo_rect, nav.as_ref());
 
     // Brush preview shape: a fixed-size ring in screen pixels matching the brush
     // radius (Paint/Eraser) or a square outline (Rect). Shift+wheel
     // in the viewport resizes it.
+    // The RMB brush menu is drawn before the cursor below (which returns
+    // early once the renderer has the cursor on the surface).
+    brush_menu_popup(ui, core);
+
     if (core.active_tool == 0 || core.active_tool == 1 || core.active_tool == 4)
         && hovered
         && !navigating
+        && !core.brush_menu_open
+        && !decal_tool
     {
         let pos = ui.input(|i| i.pointer.hover_pos());
         if let Some(pos) = pos {
@@ -4162,17 +4870,10 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
             // fallback below only appears when no surface mask exists (over
             // empty space, a sprite-less texture brush, or while the menu is
             // open).
-            let on_surface_mask = !core.brush_menu_open
-                && (core.active_tool == 4
-                    || matches!(
-                        core.brush.kind,
-                        crate::brush::FootprintKind::Round
-                            | crate::brush::FootprintKind::Square
-                            | crate::brush::FootprintKind::Diamond
-                    )
-                    || (matches!(core.brush.kind, crate::brush::FootprintKind::Sprite)
-                        && core.brush.sprite.is_some()))
-                && core
+            // Over the model the renderer draws the cursor on the surface
+            // itself (every tool/brush combination has a surface mask), so a
+            // flat screen-space shape never covers the mesh.
+            let on_surface_mask = core
                     .mesh
                     .as_ref()
                     .zip(core.viewport.as_ref())
@@ -4186,7 +4887,7 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
             }
             let screen_r = core.brush.size;
             let painting = core.active_tool == 0 || core.active_tool == 4;
-            let (fill, stroke, dot) = if painting {
+            let (_, stroke, dot) = if painting {
                 (
                     egui::Color32::from_rgba_unmultiplied(
                         core.brush.color[0],
@@ -4209,8 +4910,9 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
                     egui::Color32::WHITE,
                 )
             };
-            // Fallback cursor for cases where the renderer draws no 3D mask:
-            // rect outlines, texture-sprite previews, or hovering empty space.
+            // Off the model there is no surface to preview on: show only the
+            // footprint's outline, never a filled shape.
+            let fill = egui::Color32::TRANSPARENT;
             if core.active_tool == 4 {
                 let square =
                     egui::Rect::from_center_size(pos, egui::vec2(screen_r * 2.0, screen_r * 2.0));
@@ -4303,188 +5005,9 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
         }
     }
 
-    brush_menu_popup(ui, core);
-
-    // Status bar pinned to the viewport's bottom (staying clear of the T-bar).
-    let status_h = 44.0;
-    let status_rect = egui::Rect::from_min_max(
-        full_rect.left_bottom() - egui::vec2(0.0, status_h),
-        full_rect.right_bottom(),
-    );
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(status_rect)
-            .layout(egui::Layout::bottom_up(egui::Align::LEFT)),
-        |ui| {
-            let pal = UiPalette::of(ui);
-            ui.add_space(4.0);
-            let mut hint = String::from(
-                "LMB paint  |  Shift+LMB: straight stroke  |  MMB drag: orbit  |  Shift+MMB drag: pan  |  Wheel: zoom  |  Shift+Wheel: brush size  |  RMB: brush menu",
-            );
-            let fit = *core.shortcuts.get(ShortcutAction::Fit3d);
-            if fit.is_bound() {
-                hint.push_str(&format!("  |  {}: fit", fit.label()));
-            }
-            let tools = *core.shortcuts.get(ShortcutAction::ToggleTools3d);
-            if tools.is_bound() {
-                hint.push_str(&format!("  |  {}: tools on/off", tools.label()));
-            }
-            ui.label(
-                egui::RichText::new(hint)
-                    .small()
-                    .color(pal.chrome_text_weak),
-            );
-            ui.add_space(6.0);
-            ui.label(
-                egui::RichText::new(&core.status)
-                    .color(pal.chrome_text_weak),
-            );
-        },
-    );
-}
-
-/// Where a tool strip (the 3D T-bar, or the Texture preview's brush picker)
-/// sits for a given anchor (top-left of the hosting panel) and slide progress:
-/// 0 = fully hidden, pushed `STRIP_HIDE_EXTRA` past the left edge, 1 = flush
-/// with the anchor. Constant-speed sliding means it never stalls half-visible.
-fn tool_strip_rect(anchor_min: egui::Pos2, anim: f32) -> egui::Rect {
-    let side = (STRIP_W - 6.0).max(18.0);
-    // Each button advances the cursor by `side` plus the trailing item spacing,
-    // so the pill must reserve `STRIP_GAP` per button (not just between them) or
-    // the bottom button pokes past the rounded background.
-    let content_h = STRIP_PAD * 2.0 + TOOLS.len() as f32 * (side + STRIP_GAP);
-    let total = STRIP_W + STRIP_HIDE_EXTRA;
-    egui::Rect::from_min_size(
-        anchor_min + egui::vec2(-total * (1.0 - anim), STRIP_TOP_INSET),
-        egui::vec2(STRIP_W, content_h),
-    )
-}
-
-/// Blender-style vertical T-bar overlaid on the viewport's left edge: a slim
-/// translucent pill (fully rounded corners) with one compact icon per tool.
-fn view_tool_strip(ui: &mut Ui, core: &mut Core, strip_rect: egui::Rect) {
-    // One consistent corner radius everywhere so the backdrop and the buttons
-    // read as a single pill.
-    let pal = UiPalette::of(ui);
-    let corner = egui::CornerRadius::same(RADIUS_PILL);
-
-    // Translucent glass that flips with the theme.
-    ui.painter().rect_filled(strip_rect, corner, pal.overlay);
-    // Subtle accent highlight across the top edge.
-    let highlight_rect =
-        egui::Rect::from_min_size(strip_rect.left_top(), egui::vec2(strip_rect.width(), 2.0));
-    ui.painter().rect_filled(
-        highlight_rect,
-        egui::CornerRadius {
-            nw: RADIUS_PILL,
-            ne: RADIUS_PILL,
-            sw: 0,
-            se: 0,
-        },
-        egui::Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), 70),
-    );
-    ui.painter().rect_stroke(
-        strip_rect,
-        corner,
-        egui::Stroke::new(1.0, pal.overlay_border),
-        egui::StrokeKind::Inside,
-    );
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(strip_rect)
-            .layout(egui::Layout::top_down(egui::Align::Center)),
-        |ui| {
-            ui.set_min_height(strip_rect.height());
-            // No gap between buttons; STRIP_PAD breathing room on both ends so
-            // the pill hugs the icons (first & last button stay inside).
-            ui.spacing_mut().item_spacing = egui::vec2(0.0, STRIP_GAP);
-            ui.add_space(STRIP_PAD);
-            for index in 0..TOOLS.len() {
-                tool_strip_button(ui, core, index, strip_rect.width());
-            }
-            ui.add_space(STRIP_PAD);
-        },
-    );
-}
-
-/// The compact horizontal toolbar pill shown (pinned) at the 3D viewport's
-/// top-right, left of the visibility button. Carries the viewport overlay
-/// toggles (UV checkerboard / UV grid). The backdrop hugs the contents with
-/// ~10px padding, so its width is whatever the toggles need — never fills the
-/// viewport. Clipped to the viewport so it can't bleed over other panels.
-fn vp_overlay_bar(ui: &mut Ui, core: &mut Core, anchor: egui::Rect, viewport: egui::Rect) {
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(anchor)
-            .layout(egui::Layout::right_to_left(egui::Align::Center)),
-        |ui| {
-            ui.set_clip_rect(viewport);
-            let pal = UiPalette::of(ui);
-            egui::Frame::new()
-                .fill(pal.overlay)
-                .stroke(egui::Stroke::new(1.0, pal.overlay_border))
-                .corner_radius(egui::CornerRadius::same(RADIUS_CARD))
-                .inner_margin(egui::Margin::symmetric(10, 6))
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
-                    ui.checkbox(&mut core.show_uv_checker_3d, "UV checker")
-                        .on_hover_text("Checkerboard overlay, mapped through the UVs");
-                    ui.checkbox(&mut core.show_uv_grid_3d, "UV grid")
-                        .on_hover_text("UV grid overlay, mapped through the UVs");
-                    ui.checkbox(&mut core.split_lock, "Split lock")
-                        .on_hover_text(
-                            "Mesh isolation. Restrict a stroke to the welded mesh part under the \
-                             brush so it can't bleed onto separate parts in reach, and paint \
-                             through foreground parts onto the seeded one (UV seams stay \
-                             connected). Does not affect Fill, which always floods the whole \
-                             linked mesh part and is bounded only by colour.",
-                        );
-                });
-        },
-    );
-}
-
-/// The small floating button at the 3D viewport's top-right that toggles the
-/// horizontal overlay bar's visibility: anchors the bar open, or (when
-/// unpinned) temporarily re-shows it via hover.
-fn vp_overlay_toggle(ui: &mut Ui, core: &mut Core, rect: egui::Rect) {
-    let resp = ui.allocate_rect(rect, egui::Sense::click());
-    let pal = UiPalette::of(ui);
-    let corner = egui::CornerRadius::same(RADIUS_CONTROL);
-    let hovered = resp.hovered();
-    let p = ui.painter();
-    p.rect_filled(
-        rect,
-        corner,
-        if hovered {
-            pal.control_hover
-        } else {
-            pal.overlay
-        },
-    );
-    p.rect_stroke(
-        rect,
-        corner,
-        egui::Stroke::new(1.0, pal.overlay_border),
-        egui::StrokeKind::Inside,
-    );
-    let icon = if core.show_vp_overlay_bar { "–" } else { "+" };
-    let tip = if core.show_vp_overlay_bar {
-        "Hide the 3D overlay bar"
-    } else {
-        "Show the 3D overlay bar"
-    };
-    p.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        icon,
-        egui::FontId::proportional(12.0),
-        pal.overlay_text,
-    );
-    if resp.clicked() {
-        core.show_vp_overlay_bar = !core.show_vp_overlay_bar;
-    }
-    resp.clone().on_hover_text(tip);
+    decals::handle_drop(ui, rect, core);
+    decals::draw_gizmo(ui, rect, core, w, h);
+    uvfix::banner(ui, rect, core);
 }
 
 /// Precomputed screen-space layout for the viewport navigation gizmo: six
@@ -4606,107 +5129,55 @@ fn viewport_nav_gizmo(ui: &mut Ui, core: &mut Core, rect: egui::Rect, nav: Optio
 
     let c = nav.center;
     let pal = UiPalette::of(ui);
-    // Globe body: a soft glass ball with a gentle top-left sheen and a bright
-    // rim, sized a little past the pin radius so the vibrant axis pins sit
-    // comfortably inside it. Kept light so the scene still shows through.
-    let rim = nav.arm * 1.5;
-    let (glass, sheen, ring_outer, ring_inner, ink) = if pal.dark {
-        (
-            egui::Color32::from_black_alpha(60),
-            egui::Color32::from_white_alpha(16),
-            egui::Color32::from_black_alpha(70),
-            egui::Color32::from_white_alpha(150),
-            egui::Color32::WHITE,
-        )
-    } else {
-        (
-            egui::Color32::from_white_alpha(88),
-            egui::Color32::from_white_alpha(140),
-            egui::Color32::from_black_alpha(36),
-            egui::Color32::from_black_alpha(64),
-            egui::Color32::from_rgb(32, 36, 43),
-        )
-    };
-    p.circle_filled(c, rim, glass);
-    p.circle_filled(c + egui::vec2(-rim * 0.22, -rim * 0.22), rim * 0.72, sheen);
-    p.circle_stroke(c, rim + 1.0, egui::Stroke::new(2.0, ring_outer));
-    p.circle_stroke(c, rim, egui::Stroke::new(1.4, ring_inner));
-
-    // Home hub: a small, understated house at the center (perspective reset).
-    // Deliberately quieter than the axis pins — the axes are the primary
-    // targets and drawn on top of the hub, so the hub never competes with them.
-    let home_r = if hovered == Some(6) { 9.0 } else { 8.0 };
-    p.circle_filled(c, home_r, glass);
-    p.circle_stroke(c, home_r, egui::Stroke::new(1.3, ring_inner));
-    let src = if hovered == Some(6) { 235 } else { 150 };
-    let glyph = |a: u8| ink.gamma_multiply(if pal.dark { 1.0 } else { a as f32 / 255.0 });
-    p.add(egui::Shape::convex_polygon(
-        vec![
-            egui::pos2(c.x, c.y - 3.6),
-            egui::pos2(c.x - 4.0, c.y - 0.4),
-            egui::pos2(c.x + 4.0, c.y - 0.4),
-        ],
-        glyph(src),
-        egui::Stroke::NONE,
-    ));
-    p.rect_filled(
-        egui::Rect::from_min_max(
-            egui::pos2(c.x - 2.8, c.y - 0.4),
-            egui::pos2(c.x + 2.8, c.y + 2.4),
-        ),
-        0.0,
-        glyph(src),
-    );
-
-    // Axis spokes + pins — the primary targets, drawn last so they sit on top
-    // of the hub. Every axis is a labeled bead; front-hemisphere axes (depth >
-    // 0) are larger/brighter, back-hemisphere ones fade for correct near/far.
-    let labels = ["X", "-X", "Y", "-Y", "Z", "-Z"];
-    for (i, (_, _, pt, color)) in nav.views.iter().enumerate() {
-        // Smooth near/far fade across the whole sphere (never a hard cut).
-        let a = (0.66 + 0.34 * nav.depths[i]).clamp(0.3, 1.0);
-        let col = color.gamma_multiply(a);
-        let hover = hovered == Some(i);
-        let pos = nav.positives.contains(&i);
-        let r = if pos {
-            if hover {
-                8.6
-            } else {
-                7.0
-            }
-        } else if hover {
-            7.6
-        } else {
-            6.2
-        };
-        let base = c + (*pt - c) * 0.5;
-        p.line_segment(
-            [base, *pt],
-            egui::Stroke::new(if pos { 2.6 } else { 2.0 }, col),
-        );
-        // Layered halos fake a soft glow (no blur in egui).
-        p.circle_filled(*pt, r + 5.0, color.gamma_multiply(0.16 * a));
-        p.circle_filled(*pt, r + 2.6, color.gamma_multiply(0.28 * a));
-        p.circle_filled(*pt, r, col);
-        // Top-left specular so the pin reads as a glossy bead.
-        p.circle_filled(
-            *pt - egui::vec2(r * 0.32, r * 0.32),
-            r * 0.4,
-            egui::Color32::from_white_alpha((110.0 * a) as u8),
-        );
-        p.circle_stroke(
-            *pt,
-            r,
-            egui::Stroke::new(1.4, egui::Color32::from_white_alpha((150.0 * a) as u8)),
-        );
-        p.text(
-            *pt + egui::vec2(-11.0, 9.5),
-            egui::Align2::CENTER_CENTER,
-            labels[i],
-            egui::FontId::proportional(11.0),
-            col,
-        );
+    // Blender-style: a faint disc behind it while hovered, axis lines from
+    // the centre to the positive balls, positive axes as solid balls with
+    // their letter inside, negative axes as smaller tinted balls. Drawn
+    // back to front so nearer balls cover farther ones.
+    if hovered.is_some() || ui.rect_contains_pointer(rect) {
+        p.circle_filled(c, nav.arm + 14.0, egui::Color32::from_white_alpha(if pal.dark { 14 } else { 60 }));
     }
+    let mut order: Vec<usize> = (0..6).collect();
+    // depth = dot(axis, forward): larger points away from the viewer.
+    order.sort_by(|a, b| nav.depths[*b].total_cmp(&nav.depths[*a]));
+    let labels = ["X", "", "Y", "", "Z", ""];
+    for i in order {
+        let (_, _, pt, color) = nav.views[i];
+        let positive = nav.positives.contains(&i);
+        let hover = hovered == Some(i);
+        // Far side a little dimmer, so the orientation reads at a glance.
+        let fade = (0.75 - 0.25 * nav.depths[i]).clamp(0.5, 1.0);
+        if positive {
+            p.line_segment([c, pt], egui::Stroke::new(2.0, color.gamma_multiply(fade)));
+            let r = if hover { 9.5 } else { 8.5 };
+            p.circle_filled(pt, r, color.gamma_multiply(fade));
+            if hover {
+                p.circle_stroke(pt, r, egui::Stroke::new(1.5, egui::Color32::WHITE));
+            }
+            p.text(
+                pt + egui::vec2(0.0, 0.5),
+                egui::Align2::CENTER_CENTER,
+                labels[i],
+                egui::FontId::proportional(11.0),
+                egui::Color32::from_rgb(20, 20, 22),
+            );
+        } else {
+            let r = if hover { 8.0 } else { 7.0 };
+            let fill = color.gamma_multiply(0.35 * fade);
+            p.circle_filled(pt, r, fill);
+            p.circle_stroke(
+                pt,
+                r - 0.75,
+                egui::Stroke::new(1.5, color.gamma_multiply(if hover { 1.0 } else { 0.75 * fade })),
+            );
+        }
+    }
+    // Home hub: a small dot in the middle returns to perspective.
+    let hub_hover = hovered == Some(6);
+    p.circle_filled(
+        c,
+        if hub_hover { 5.5 } else { 4.0 },
+        if hub_hover { pal.chrome_text } else { pal.chrome_text_weak.gamma_multiply(0.8) },
+    );
 
     if resp.clicked() {
         let q = resp.interact_pointer_pos();
@@ -4732,8 +5203,8 @@ fn viewport_nav_gizmo(ui: &mut Ui, core: &mut Core, rect: egui::Rect, nav: Optio
     }
 }
 
-/// One square tool button inside the in-viewport T-bar (also reused by the
-/// Texture preview's brush picker) using crisp Lucide icons and Blender styling.
+
+/// One tool button of the toolbar (the active tool is highlighted).
 fn tool_strip_button(ui: &mut Ui, core: &mut Core, index: usize, strip_width: f32) {
     let side = (strip_width - 6.0).max(22.0);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
@@ -4744,40 +5215,20 @@ fn tool_strip_button(ui: &mut Ui, core: &mut Core, index: usize, strip_width: f3
 
     if is_active {
         p.rect_filled(rect, corner, ACCENT);
-        p.rect_stroke(
-            rect,
-            corner,
-            egui::Stroke::new(1.0, egui::Color32::WHITE),
-            egui::StrokeKind::Inside,
-        );
     } else if resp.hovered() {
-        p.rect_filled(rect, corner, pal.control_hover);
-        p.rect_stroke(
-            rect,
-            corner,
-            egui::Stroke::new(1.0, ACCENT_HOVER),
-            egui::StrokeKind::Inside,
-        );
-    } else {
-        p.rect_filled(rect, corner, pal.control);
-        p.rect_stroke(
-            rect,
-            corner,
-            egui::Stroke::new(1.0, pal.control_border),
-            egui::StrokeKind::Inside,
-        );
+        p.rect_filled(rect, corner, pal.field);
     }
 
     let tint = if is_active {
-        egui::Color32::WHITE
+        ON_ACCENT
     } else if resp.hovered() {
-        pal.control_text
+        pal.chrome_text
     } else {
         pal.chrome_text_weak
     };
 
     let center = rect.center();
-    let icon_size = (side - 8.0).max(16.0);
+    let icon_size = (side - 12.0).max(16.0);
     let icon_rect = egui::Rect::from_center_size(center, egui::vec2(icon_size, icon_size));
 
     let icons = &core.icons;
@@ -4881,7 +5332,7 @@ fn brush_menu_popup(ui: &mut Ui, core: &mut Core) {
         .fixed_pos(pos)
         .constrain(true)
         .show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
+            crate::ui_kit::popup_frame(ui).show(ui, |ui| {
                 draw_brush_menu(ui, core);
             });
         });
@@ -4893,11 +5344,13 @@ fn brush_menu_popup(ui: &mut Ui, core: &mut Core) {
 /// color picker around doesn't flicker the menu open/closed.
 fn close_brush_menu_on_outside_click(ui: &mut Ui, core: &mut Core, popup_rect: egui::Rect) {
     let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    // The press that opened the menu (at `brush_menu_pos`) isn't "outside".
+    let opener = core.brush_menu_pos;
     let press_outside = ui.input(|i| {
         (i.pointer.primary_pressed() || i.pointer.secondary_pressed())
             && i.pointer
                 .interact_pos()
-                .is_some_and(|p| !popup_rect.expand(4.0).contains(p))
+                .is_some_and(|p| !popup_rect.expand(4.0).contains(p) && Some(p) != opener)
     });
     if escape || press_outside {
         core.brush_menu_open = false;
@@ -4906,127 +5359,44 @@ fn close_brush_menu_on_outside_click(ui: &mut Ui, core: &mut Core, popup_rect: e
 }
 
 fn draw_brush_menu(ui: &mut Ui, core: &mut Core) {
-    // Give the inline color picker room to breathe (SV box + hue slider sized
-    // from this) while keeping the whole popup compact.
-    ui.spacing_mut().slider_width = 132.0;
-    ui.spacing_mut().item_spacing.y = 6.0;
-    ui.set_min_width(168.0);
-    ui.set_max_width(200.0);
-
-    ui.strong("Brush");
-    ui.separator();
-
-    // Active palette quick-picks (from the Palette panel).
-    if let Some(pal) = core.palettes.get(core.active_palette) {
-        if !pal.colors.is_empty() {
-            ui.label(egui::RichText::new(&pal.name).small().weak());
-            ui.horizontal_wrapped(|ui| {
-                for c in pal.colors.iter().take(60) {
-                    let rgb = [c[0], c[1], c[2]];
-                    if swatch_button(ui, rgb).clicked() {
-                        core.brush.color = [rgb[0], rgb[1], rgb[2], core.brush.color[3]];
-                        core.brush_menu_open = false;
-                        core.brush_menu_pos = None;
-                    }
-                }
-            });
-            ui.separator();
-        }
+    // A quick panel at the cursor (like Blender's RMB paint menu): the stroke
+    // values, the color, and the brush shape. Everything else lives in the
+    // sidebar, so this stays small and never runs off the screen.
+    use crate::ui_kit::{self, Fmt};
+    ui.set_width(236.0);
+    ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+    ui_kit::field(ui, "Radius", &mut core.brush.size, 1.0..=300.0, Fmt::px().log());
+    ui_kit::field(ui, "Strength", &mut core.brush.opacity, 0.0..=1.0, Fmt::pct());
+    ui_kit::field(ui, "Hardness", &mut core.brush.hardness, 0.0..=1.0, Fmt::pct());
+    ui.add_space(4.0);
+    panels::color_picker_ui(ui, core);
+    ui.add_space(2.0);
+    panels::palette_swatches_ui(ui, core);
+    ui.add_space(4.0);
+    let mut shape = core.brush.kind;
+    let shapes = [
+        (crate::brush::FootprintKind::Round, "Round"),
+        (crate::brush::FootprintKind::Square, "Square"),
+        (crate::brush::FootprintKind::Diamond, "Diamond"),
+    ];
+    if ui_kit::segmented(ui, &mut shape, &shapes) {
+        core.brush.kind = shape;
     }
-
-    // Custom color: chip + hex, then the live picker right below.
-    let cur = core.brush.color;
+    ui.add_space(2.0);
     ui.horizontal(|ui| {
-        let pal = UiPalette::of(ui);
-        let chip = egui::CornerRadius::same(RADIUS_CHIP);
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
-        ui.painter().rect_filled(
-            rect,
-            chip,
-            egui::Color32::from_rgba_unmultiplied(cur[0], cur[1], cur[2], cur[3]),
-        );
-        ui.painter().rect_stroke(
-            rect,
-            chip,
-            egui::Stroke::new(1.0, pal.card_border),
-            egui::StrokeKind::Inside,
-        );
-        ui.label(format!(
-            "#{:02X}{:02X}{:02X}   α{:02X}",
-            cur[0], cur[1], cur[2], cur[3]
-        ));
-    });
-    let mut col = egui::Color32::from_rgba_unmultiplied(cur[0], cur[1], cur[2], cur[3]);
-    // Blend alpha is exposed so you can paint translucent colors for glasses
-    // and other semi-opaque materials (alpha<255 blends toward the fill).
-    let changed = egui::color_picker::color_picker_color32(
-        ui,
-        &mut col,
-        egui::color_picker::Alpha::OnlyBlend,
-    );
-    if changed {
-        core.brush.color = col.to_srgba_unmultiplied();
-        core.status = format!(
-            "Brush color #{:02X}{:02X}{:02X} α{:02X}",
-            core.brush.color[0], core.brush.color[1], core.brush.color[2], core.brush.color[3]
-        );
-    }
-
-    ui.separator();
-
-    // Convenience: sample a color straight from the model.
-    let icon = core.pick_icon_tex();
-    let img = egui::Image::new(icon)
-        .fit_to_exact_size(egui::vec2(16.0, 16.0))
-        .tint(ui.visuals().text_color());
-    let pick_btn = egui::Button::image_and_text(img, "Pick from model");
-    let resp = ui
-        .add(pick_btn)
-        .on_hover_text("Switches to the Pick tool — click a spot on the model to sample it");
-    if resp.clicked() {
-        core.active_tool = 3;
-        core.brush_menu_open = false;
-        core.brush_menu_pos = None;
-        core.status = "Pick: click a spot on the model to sample its color".to_string();
-    }
-
-    ui.separator();
-
-    // Brush footprint shape + optional texture stamp.
-    ui.label("Brush type");
-    ui.horizontal_wrapped(|ui| {
-        for kind in [
-            crate::brush::FootprintKind::Round,
-            crate::brush::FootprintKind::Square,
-            crate::brush::FootprintKind::Diamond,
-            crate::brush::FootprintKind::Sprite,
-        ] {
-            let sel = core.brush.kind == kind;
-            if ui.selectable_label(sel, kind.label()).clicked() {
-                core.brush.kind = kind;
-                core.brush_menu_open = false;
-                core.brush_menu_pos = None;
-            }
+        if ui_kit::button(ui, "Pick color", ui_kit::Btn::Normal)
+            .on_hover_text("Switch to the Pick tool and click the model to sample a color")
+            .clicked()
+        {
+            core.active_tool = 3;
+            core.brush_menu_open = false;
+            core.brush_menu_pos = None;
         }
-    });
-
-    // Brush build-up: when off, a single stroke's coverage is capped at the
-    // brush opacity (overlapping dabs never stack). New strokes layer over old
-    // ones normally — the cap lives on a per-stroke alpha mask, dropped with
-    // the stroke. When on, dabs build up exactly like a layered airbrush.
-    ui.checkbox(&mut core.brush.accumulate, "Accumulate")
-        .on_hover_text(
-            "Build-up: on = dabs stack within a stroke; off = coverage is capped at \
-             the brush opacity, repeated passes over the same texels don't darken",
+        ui_kit::check(ui, &mut core.brush.accumulate, "Build-up").on_hover_text(
+            "On: overlapping dabs in one stroke keep adding paint.\n\
+             Off: a stroke never gets more opaque than its Strength.",
         );
-
-    if load_brush_png_button(ui, core) {
-        core.brush_menu_open = false;
-        core.brush_menu_pos = None;
-    }
-    if core.brush.sprite.is_some() {
-        texture_brush_settings_ui(ui, core);
-    }
+    });
 }
 
 /// File-picker button "Load brush PNG…": promotes the brush to a sprite stamp
@@ -5057,110 +5427,6 @@ fn load_brush_png_button(ui: &mut Ui, core: &mut Core) -> bool {
     loaded
 }
 
-/// Rotate slider: the brush stores radians (what the stamp math and shader
-/// `sin_cos` expect), but a raw −π..=π bound is hostile to point-and-drag.
-/// Drive the slider in degrees and translate at the boundary, so the readout
-/// shows something a human expects (e.g. 90°, not 1.5708).
-fn rotation_slider_ui(ui: &mut Ui, rad_deg: &mut f32) {
-    let mut deg = rad_deg.to_degrees();
-    if ui
-        .add(egui::Slider::new(&mut deg, -180.0..=180.0).suffix("°"))
-        .changed()
-    {
-        *rad_deg = deg.to_radians();
-    }
-}
-
-/// Sprite/pattern controls shared by the RMB brush menu and the Brushes panel:
-/// stamp rotation + flips, texture-size (world repeat) multiplier, the lock
-/// toggle, and pattern-lock (world-space sampling). Only called when a sprite
-/// is loaded, so the two UIs can never drift apart.
-fn texture_brush_settings_ui(ui: &mut Ui, core: &mut Core) {
-    ui.horizontal(|ui| {
-        rotation_slider_ui(ui, &mut core.brush.rotation);
-    });
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut core.brush.flip_x, "Flip X");
-        ui.checkbox(&mut core.brush.flip_y, "Flip Y");
-    });
-    ui.horizontal(|ui| {
-        ui.label("Texture size");
-        ui.add(
-            egui::Slider::new(&mut core.brush.texture_scale, 0.25..=4.0)
-                .logarithmic(true)
-                .show_value(true),
-        )
-        .on_hover_text(
-            "World size of one texture repeat: bigger = fewer, larger \
-             repeats per dab; smaller = a denser, finer pattern",
-        );
-    });
-    // Lock the pattern's world size so resizing the brush never stretches
-    // the texture — the brush radius only changes the paint window. The
-    // locked size is captured from the next stroke started after toggling on.
-    let mut locked = core.brush.texture_locked;
-    if ui
-        .checkbox(&mut locked, "Lock texture size")
-        .on_hover_text(
-            "Keep the pattern at a fixed world size regardless of brush size: \
-             resizing the brush grows/shrinks the paint window, not the \
-             texture tile",
-        )
-        .changed()
-    {
-        if locked {
-            core.brush.texture_size_lock = 0.0; // recapture at next stroke start
-        }
-        core.brush.texture_locked = locked;
-    }
-    // Pattern-lock: Aligned pins the sprite phase to the stroke-start
-    // anchor so a sweep keeps the pattern glued (world/screen-space
-    // sampling); Dab re-centers the sprite on every dab (rubber stamp,
-    // which smears textures on overlap).
-    let mut aligned = core.brush.pattern_lock == crate::brush::PatternLock::Aligned;
-    if ui
-        .checkbox(&mut aligned, "Pattern-lock (world-space sampling)")
-        .on_hover_text(
-            "Anchor the sprite phase to the stroke start instead of \
-             re-centering it on every dab, so dragging keeps the pattern \
-             glued instead of smearing it",
-        )
-        .changed()
-    {
-        core.brush.pattern_lock = if aligned {
-            crate::brush::PatternLock::Aligned
-        } else {
-            crate::brush::PatternLock::Dab
-        };
-    }
-    texture_window_ui(ui, core);
-}
-
-/// Small tappable color square for the palette grid.
-fn swatch_button(ui: &mut Ui, rgb: [u8; 3]) -> egui::Response {
-    let size = egui::vec2(20.0, 20.0);
-    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-    if ui.is_rect_visible(rect) {
-        let pal = UiPalette::of(ui);
-        let radius = egui::CornerRadius::same(RADIUS_CHIP);
-        ui.painter().rect_filled(
-            rect,
-            radius,
-            egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
-        );
-        let stroke = if resp.hovered() {
-            egui::Stroke::new(2.0, egui::Color32::WHITE)
-        } else {
-            egui::Stroke::new(1.0, pal.card_border)
-        };
-        ui.painter()
-            .rect_stroke(rect, radius, stroke, egui::StrokeKind::Inside);
-        resp.clone()
-            .on_hover_text(format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]));
-    }
-    resp
-}
-
 /// Draws the pipette icon (lucide, ISC) at the cursor as the Pick-mode
 /// pointer. The tip of the pipette (lower-left) sits near the actual click
 /// point; the rest extends up-right. Drawn on a dedicated tooltip layer.
@@ -5176,627 +5442,6 @@ fn draw_pick_icon(ctx: &egui::Context, icon: &TextureHandle, cursor: egui::Pos2)
         egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
         egui::Color32::WHITE,
     );
-}
-
-/// Dim styled label used inside the toolbar pill.
-fn toolbar_label(ui: &mut egui::Ui, text: &str) {
-    let pal = UiPalette::of(ui);
-    ui.label(
-        egui::RichText::new(text)
-            .color(pal.chrome_text_weak)
-            .size(10.5)
-            .strong(),
-    );
-}
-
-fn toolbar_ui(ui: &mut Ui, core: &mut Core) {
-    let pal = UiPalette::of(ui);
-    let theme = pal.chrome_text;
-    let dim = ui.visuals().weak_text_color();
-
-    // The toolbar owns a distinct chrome band. Everything here reads from the
-    // active palette so it flips with the light/dark theme.
-    egui::Frame::NONE
-        .fill(pal.chrome)
-        .inner_margin(egui::Margin::symmetric(10, 6))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 7.0;
-                ui.spacing_mut().slider_width = 78.0;
-
-                let mut do_undo_clicked = false;
-                let mut do_redo_clicked = false;
-                let icons = &core.icons;
-                {
-                    let can_undo = core.history.can_undo();
-                    let can_redo = core.history.can_redo();
-
-                    if icon_button(
-                        ui,
-                        &icons.undo,
-                        17.0,
-                        can_undo,
-                        if can_undo { theme } else { dim },
-                        "Undo (Ctrl+Z)",
-                    )
-                    .clicked()
-                    {
-                        do_undo_clicked = true;
-                    }
-
-                    if icon_button(
-                        ui,
-                        &icons.redo,
-                        17.0,
-                        can_redo,
-                        if can_redo { theme } else { dim },
-                        "Redo (Ctrl+Y / Ctrl+Shift+Z)",
-                    )
-                    .clicked()
-                    {
-                        do_redo_clicked = true;
-                    }
-
-                    ui.add(egui::Separator::default().vertical().spacing(10.0));
-                }
-
-                if do_undo_clicked {
-                    undo_action(core);
-                }
-                if do_redo_clicked {
-                    redo_action(core);
-                }
-
-                let mut color = core.brush.color;
-                if ui
-                    .color_edit_button_srgba_unmultiplied(&mut color)
-                    .on_hover_text("Brush color — right-click the viewport for a picker & presets")
-                    .changed()
-                {
-                    core.brush.color = color;
-                }
-
-                ui.add(egui::Separator::default().vertical().spacing(10.0));
-
-                toolbar_label(ui, "SIZE");
-                ui.add(
-                    egui::Slider::new(&mut core.brush.size, 1.0..=300.0)
-                        .suffix("px")
-                        .logarithmic(true)
-                        .max_decimals(0),
-                );
-
-                toolbar_label(ui, "HARDNESS");
-                ui.add(egui::Slider::new(&mut core.brush.hardness, 0.0..=1.0)
-                    .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)))
-                    .on_hover_text(
-                        "Fraction of the radius at full strength; it fades to the edge beyond that. 100% = hard edge.",
-                    );
-
-                toolbar_label(ui, "OPACITY");
-                ui.add(egui::Slider::new(&mut core.brush.opacity, 0.0..=1.0)
-                    .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
-
-                toolbar_label(ui, "SPACING");
-                ui.add(
-                    egui::Slider::new(&mut core.brush.spacing, 0.0..=200.0)
-                        .suffix("px")
-                        .step_by(1.0)
-                        .max_decimals(0),
-                )
-                .on_hover_text("0 = continuous (dabs overlap, tuned to brush size). Positive = fixed distance (px) between dabs along a stroke.");
-
-                // Fill-only control, shown when the Fill tool is active.
-                if core.active_tool == 2 {
-                    toolbar_label(ui, "FILL TOLERANCE");
-                    ui.add(
-                        egui::Slider::new(&mut core.fill_tolerance, 0.0..=1.0)
-                            .custom_formatter(|v, _| format!("{:.2}", v)),
-                    )
-                    .on_hover_text(
-                        "How far a texel's colour may differ from the clicked one and still be \
-                         filled. 0 = exact colour match only; raise it to flood across soft \
-                         gradients or anti-aliased edges. The fill stops at colour boundaries.",
-                    );
-                }
-            });
-        });
-}
-
-/// Layer material panel. Surface parameters (roughness, metallic, emissive,
-/// AO) are per-layer sliders: they shape the shading wherever the layer covers
-/// the model, following the same source-over stacking as the albedo.
-fn channels_ui(ui: &mut Ui, core: &mut Core) {
-    panel_heading(ui, "Material");
-    let Some(mesh) = core.mesh.as_mut() else {
-        let pal = UiPalette::of(ui);
-        ui.add_space(24.0);
-        ui.vertical_centered(|ui| {
-            ui.label(
-                egui::RichText::new("No model loaded")
-                    .size(13.0)
-                    .color(pal.chrome_text_weak),
-            );
-            ui.add_space(4.0);
-            ui.label(
-                egui::RichText::new("File → Open to load a .gltf or .glb")
-                    .size(11.0)
-                    .color(pal.card_border_active),
-            );
-        });
-        return;
-    };
-    if mesh.layers.is_empty() {
-        ui.add_space(24.0);
-        ui.vertical_centered(|ui| {
-            ui.label(
-                egui::RichText::new("No layers yet")
-                    .size(13.0)
-                    .color(UiPalette::of(ui).chrome_text_weak),
-            );
-            ui.add_space(4.0);
-            ui.label(
-                egui::RichText::new("Add a layer to set its material.")
-                    .size(11.0)
-                    .color(UiPalette::of(ui).card_border_active),
-            );
-        });
-        return;
-    }
-    ui.spacing_mut().slider_width = 132.0;
-    let li = mesh.active_layer.min(mesh.layers.len() - 1);
-
-    // Two-phase slider block: read the layer's surface into locals, preview the
-    // edits live, then write back once. Recording the undo snapshot happens
-    // *after* the block so it never fights the mutable borrow of `mesh.layers`,
-    // and it fires exactly once per interaction (drag start or preset click).
-    let old_surface: (f32, f32, f32, f32, f32, f32, f32, f32, f32, [f32; 3]) = {
-        let l = &mesh.layers[li];
-        // Active-layer badge instead of a plain "Layer: …" label, so it is
-        // impossible to miss which layer the sliders edit.
-        let pal = UiPalette::of(ui);
-        let badge = egui::Frame::new()
-            .fill(pal.card_active)
-            .corner_radius(egui::CornerRadius::same(RADIUS_CHIP))
-            .inner_margin(egui::Margin::symmetric(8, 3));
-        badge.show(ui, |ui| {
-            ui.label(
-                egui::RichText::new(&l.name)
-                    .strong()
-                    .size(12.0)
-                    .color(ACCENT),
-            );
-        });
-        (
-            l.roughness,
-            l.metallic,
-            l.emissive,
-            l.ambient_occlusion,
-            l.height,
-            l.bump_strength,
-            l.clearcoat,
-            l.clearcoat_roughness,
-            l.specular_ior,
-            l.emissive_color,
-        )
-    };
-    let locked = mesh.layers[li].locked;
-    let mut surface = old_surface;
-    let mut interaction_started = false;
-
-    if locked {
-        let i_lock = core.icons.lock.clone();
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::Image::new(&i_lock)
-                    .fit_to_exact_size(egui::vec2(14.0, 14.0))
-                    .tint(ui.visuals().text_color()),
-            );
-            ui.label("Locked — unlock to edit material.");
-        });
-    }
-
-    let slider =
-        |ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, text: &str| {
-            let mut s = egui::Slider::new(value, range).text(text);
-            if text == "Roughness" || text == "Clearcoat roughness" {
-                s = s.logarithmic(true);
-            }
-            ui.add_enabled(!locked, s).drag_started()
-        };
-
-    egui::CollapsingHeader::new("Surface")
-        .default_open(true)
-        .show(ui, |ui| {
-            interaction_started |= slider(ui, &mut surface.0, 0.03..=1.0, "Roughness");
-            interaction_started |= slider(ui, &mut surface.1, 0.0..=1.0, "Metallic");
-            interaction_started |= slider(ui, &mut surface.2, 0.0..=3.0, "Emissive glow");
-            interaction_started |= slider(ui, &mut surface.3, 0.0..=1.0, "Ambient occlusion");
-            ui.horizontal(|ui| {
-                ui.label("Emissive color");
-                if !locked {
-                    let col = surface.9;
-                    let mut emc = egui::Color32::from_rgb(
-                        (col[0].clamp(0.0, 1.0) * 255.0).round() as u8,
-                        (col[1].clamp(0.0, 1.0) * 255.0).round() as u8,
-                        (col[2].clamp(0.0, 1.0) * 255.0).round() as u8,
-                    );
-                    if ui.color_edit_button_srgba(&mut emc).changed() {
-                        interaction_started = true;
-                        surface.9 = [
-                            emc.r() as f32 / 255.0,
-                            emc.g() as f32 / 255.0,
-                            emc.b() as f32 / 255.0,
-                        ];
-                        core.status = "Emissive color changed".to_string();
-                    } else {
-                        let swatch = egui::Frame::default()
-                            .fill(emc)
-                            .corner_radius(3.0)
-                            .inner_margin(egui::Margin::same(8));
-                        swatch.show(ui, |ui| {
-                            ui.add_space(0.0);
-                        });
-                    }
-                } else {
-                    let col = surface.9;
-                    let swatch = egui::Frame::default()
-                        .fill(egui::Color32::from_rgb(
-                            (col[0].clamp(0.0, 1.0) * 255.0).round() as u8,
-                            (col[1].clamp(0.0, 1.0) * 255.0).round() as u8,
-                            (col[2].clamp(0.0, 1.0) * 255.0).round() as u8,
-                        ))
-                        .corner_radius(3.0)
-                        .inner_margin(egui::Margin::same(8));
-                    swatch.show(ui, |ui| {
-                        ui.add_space(0.0);
-                    });
-                }
-            });
-        });
-    egui::CollapsingHeader::new("Advanced")
-        .default_open(false)
-        .show(ui, |ui| {
-            interaction_started |= slider(ui, &mut surface.4, -1.0..=1.0, "Height");
-            interaction_started |= slider(ui, &mut surface.5, 0.0..=8.0, "Bump strength");
-            interaction_started |= slider(ui, &mut surface.6, 0.0..=1.0, "Clearcoat");
-            interaction_started |= slider(ui, &mut surface.7, 0.1..=1.0, "Clearcoat roughness");
-            interaction_started |= slider(ui, &mut surface.8, 1.0..=2.5, "Specular IOR");
-        });
-
-    // Presets as a 2×2 chip grid (a material-tint dot + name), replacing the
-    // horizontally-wrapped selectable labels that wrap awkwardly in panels.
-    ui.add_space(6.0);
-    let pal = UiPalette::of(ui);
-    ui.label(
-        egui::RichText::new("PRESETS")
-            .size(10.0)
-            .color(pal.chrome_text_weak)
-            .strong(),
-    );
-    egui::Grid::new("material_presets")
-        .num_columns(2)
-        .spacing([6.0, 4.0])
-        .show(ui, |ui| {
-            let presets = [
-                (
-                    "Clay",
-                    egui::Color32::from_rgb(193, 127, 90),
-                    (0.85, 0.0, 0.0, 1.0),
-                ),
-                (
-                    "Glossy",
-                    egui::Color32::from_rgb(255, 255, 255),
-                    (0.18, 0.0, 0.0, 1.0),
-                ),
-                (
-                    "Brushed metal",
-                    egui::Color32::from_rgb(200, 208, 216),
-                    (0.35, 1.0, 0.0, 1.0),
-                ),
-                (
-                    "Cold metal",
-                    egui::Color32::from_rgb(184, 200, 216),
-                    (0.25, 1.0, 0.1, 1.0),
-                ),
-            ];
-            for (i, (name, dot_color, (rough, metal, emiss, ao))) in presets.iter().enumerate() {
-                let selected =
-                    (surface.0, surface.1, surface.2, surface.3) == (*rough, *metal, *emiss, *ao);
-                let chip = egui::Frame::new()
-                    .fill(if selected { pal.card_active } else { pal.card })
-                    .stroke(egui::Stroke::new(
-                        1.0,
-                        if selected {
-                            pal.card_border_active
-                        } else {
-                            pal.card_border
-                        },
-                    ))
-                    .corner_radius(egui::CornerRadius::same(RADIUS_CHIP))
-                    .inner_margin(egui::Margin::symmetric(8, 4));
-                let clicked = chip
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let (rect, _) =
-                                ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                            ui.painter().circle_filled(rect.center(), 3.5, *dot_color);
-                            ui.add_space(2.0);
-                            ui.label(if selected {
-                                egui::RichText::new(*name).strong()
-                            } else {
-                                egui::RichText::new(*name)
-                            });
-                        });
-                    })
-                    .response
-                    .interact(egui::Sense::click())
-                    .clicked();
-                if clicked && !locked {
-                    interaction_started = true;
-                    surface.0 = *rough;
-                    surface.1 = *metal;
-                    surface.2 = *emiss;
-                    surface.3 = *ao;
-                    core.status = format!("Material preset: {name}");
-                }
-                if i % 2 == 1 {
-                    ui.end_row();
-                }
-            }
-        });
-
-    // Snapshot *before* any write-back so an interaction always restores to the
-    // true pre-edit surface (even if the drags' first nudge already landed in
-    // `surface`, the mesh hasn't been touched yet).
-    if interaction_started {
-        core.history.record(snapshot_of(mesh));
-    }
-    if surface != old_surface {
-        mesh.layers[li].roughness = surface.0;
-        mesh.layers[li].metallic = surface.1;
-        mesh.layers[li].emissive = surface.2;
-        mesh.layers[li].ambient_occlusion = surface.3;
-        mesh.layers[li].height = surface.4;
-        mesh.layers[li].bump_strength = surface.5;
-        mesh.layers[li].clearcoat = surface.6;
-        mesh.layers[li].clearcoat_roughness = surface.7;
-        mesh.layers[li].specular_ior = surface.8;
-        mesh.layers[li].emissive_color = surface.9;
-        core.needs_material_upload = true;
-    }
-}
-
-/// Viewport-wide lighting. Sun on/off + direction + color drive the direct key
-/// light; the environment (analytic sky or a loaded skybox map) lights diffuse
-/// and specular reflections and shows as the background. Turning the sun off
-/// leaves the skybox as the sole light source.
-fn lighting_ui(ui: &mut Ui, core: &mut Core) {
-    panel_heading(ui, "Lighting");
-    ui.spacing_mut().slider_width = 150.0;
-    let material = &mut core.material;
-    let pal = UiPalette::of(ui);
-
-    let sun_was = (
-        material.sun_enabled,
-        material.sun_elevation,
-        material.sun_azimuth,
-    );
-    let env_was = (
-        material.env_intensity,
-        material.env_rotation,
-        material.sky_color,
-    );
-
-    let card = egui::Frame::new()
-        .fill(pal.card)
-        .corner_radius(egui::CornerRadius::same(RADIUS_CARD))
-        .inner_margin(egui::Margin::same(10));
-
-    // --- Sun card ---
-    card.show(ui, |ui| {
-        // Header row: accent tick + bold "Sun" with the on/off toggle pinned to
-        // the right edge (replaces the verbose "Sun (directional key light)").
-        ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(3.0, 15.0), egui::Sense::hover());
-            ui.painter().rect_filled(
-                rect,
-                RADIUS_CHIP,
-                if material.sun_enabled {
-                    ACCENT
-                } else {
-                    pal.card_border
-                },
-            );
-            ui.add_space(2.0);
-            ui.label(
-                egui::RichText::new("Sun")
-                    .size(13.0)
-                    .strong()
-                    .color(pal.chrome_text),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.checkbox(&mut material.sun_enabled, "")
-                    .on_hover_text("Turn off so the environment/skybox alone lights the scene.");
-            });
-        });
-        if !material.sun_enabled {
-            ui.add_space(2.0);
-            ui.label(
-                egui::RichText::new("off — skybox only")
-                    .small()
-                    .color(pal.chrome_text_weak),
-            );
-        }
-        ui.add_enabled(
-            material.sun_enabled,
-            egui::Slider::new(&mut material.sun_elevation, -89.9..=89.9).text("Sun elevation"),
-        );
-        ui.add_enabled(
-            material.sun_enabled,
-            egui::Slider::new(&mut material.sun_azimuth, 0.0..=360.0).text("Sun azimuth"),
-        );
-        ui.add_enabled(
-            material.sun_enabled,
-            egui::Slider::new(&mut material.sun_intensity, 0.0..=8.0).text("Sun intensity"),
-        );
-        if material.sun_enabled {
-            ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                ui.label("Sun color");
-                if ui.color_edit_button_rgb(&mut material.sun_color).changed() {
-                    core.status = "Sun color changed".to_string();
-                }
-            });
-        }
-    });
-    ui.add_space(6.0);
-
-    // --- Environment card ---
-    card.show(ui, |ui| {
-        let env_label = match &core.env_path {
-            Some(p) => format!(
-                "Skybox: {}",
-                p.rsplit(['/', '\\']).next().unwrap_or(p.as_str())
-            ),
-            None => "Skybox: analytic (color) sky".to_string(),
-        };
-        ui.label(
-            egui::RichText::new(env_label)
-                .strong()
-                .color(pal.chrome_text),
-        );
-        ui.add_space(2.0);
-        ui.horizontal(|ui| {
-            ui.label("Sky color");
-            if ui.color_edit_button_rgb(&mut material.sky_color).changed() {
-                core.status = "Sky color changed".to_string();
-            }
-        });
-        ui.add(egui::Slider::new(&mut material.env_intensity, 0.0..=2.0).text("Sky light"));
-        ui.add(egui::Slider::new(&mut material.env_rotation, 0.0..=360.0).text("Skybox rotation"))
-            .on_hover_text("Rotates the loaded environment map around the vertical axis.");
-        ui.add(egui::Slider::new(&mut material.exposure, 0.1..=4.0).text("Exposure"));
-        ui.add(egui::Slider::new(&mut material.parallax, 0.0..=0.1).text("Height relief"))
-            .on_hover_text(
-                "Viewport-only parallax: offsets the shading by the painted height map \
-                 along the view ray. 0 flattens relief; ~0.02-0.06 gives depth without \
-                 smearing.",
-            );
-        ui.add_enabled(
-            material.sun_enabled,
-            egui::Slider::new(&mut material.fill_intensity, 0.0..=1.5).text("Interior fill"),
-        )
-        .on_hover_text(
-            "Camera-direction fill light that keeps shadow interiors readable. Tied to the sun: \
-             disabled while the sun is off, so that mode is pure skybox lighting.",
-        );
-    });
-
-    if (sun_was.0, sun_was.1, sun_was.2)
-        != (
-            material.sun_enabled,
-            material.sun_elevation,
-            material.sun_azimuth,
-        )
-    {
-        core.status = "Sun updated".to_string();
-    }
-    if env_was
-        != (
-            material.env_intensity,
-            material.env_rotation,
-            material.sky_color,
-        )
-    {
-        core.status = "Environment updated".to_string();
-    }
-}
-
-/// Live preview for the brush settings: the current stamp drawn on a
-/// checkerboard — footprint shape + color/opacity, and for texture brushes the
-/// sprite repeated at `texture_scale` with rotation and flips applied, masked
-/// to the round dab window (exactly the coverage the stamp uses: sprite alpha
-/// masked, painted in the brush tint). Rasterized off-screen and cached, so it
-/// re-renders only when the brush actually changes.
-fn brush_preview_ui(ui: &mut Ui, core: &mut Core) {
-    const RASTER: u32 = 256;
-    const SHOWN: f32 = 72.0;
-    const CARD_H: f32 = 94.0;
-    let pal = UiPalette::of(ui);
-    let size = egui::vec2(SHOWN + 40.0, CARD_H);
-    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::hover());
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, egui::CornerRadius::same(RADIUS_CARD), pal.card);
-    painter.rect_stroke(
-        rect,
-        egui::CornerRadius::same(RADIUS_CARD),
-        egui::Stroke::new(1.0, pal.card_border),
-        egui::StrokeKind::Inside,
-    );
-
-    let img_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.center().x, rect.top() + SHOWN * 0.5 + 6.0),
-        egui::vec2(SHOWN, SHOWN),
-    );
-    let sig = settings_preview_sig(core);
-    let stale = core
-        .settings_preview
-        .as_ref()
-        .map(|(s, _)| *s != sig)
-        .unwrap_or(true);
-    if stale {
-        let image = render_settings_preview(core, RASTER, None, true);
-        let handle = ui.ctx().load_texture(
-            format!("settings_preview_{sig:016x}"),
-            image,
-            egui::TextureOptions::LINEAR,
-        );
-        core.settings_preview = Some((sig, handle));
-    }
-    let handle = core.settings_preview.as_ref().unwrap().1.clone();
-    painter.image(
-        handle.id(),
-        img_rect,
-        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-        egui::Color32::WHITE,
-    );
-
-    let caption = match &core.brush.sprite {
-        Some(s) => format!(
-            "{} × {}  ·  {:.0}°",
-            s.width,
-            s.height,
-            core.brush.rotation.to_degrees().rem_euclid(360.0),
-        ),
-        None => match core.brush.kind {
-            crate::brush::FootprintKind::Round => "Round dab".to_string(),
-            crate::brush::FootprintKind::Square => "Square dab".to_string(),
-            crate::brush::FootprintKind::Diamond => "Diamond dab".to_string(),
-            crate::brush::FootprintKind::Rect => "Rect tool".to_string(),
-            crate::brush::FootprintKind::Sprite => "Texture dab".to_string(),
-        },
-    };
-    painter.text(
-        egui::pos2(rect.center().x, rect.bottom() - 12.0),
-        egui::Align2::CENTER_CENTER,
-        caption,
-        egui::FontId::proportional(11.0),
-        pal.chrome_text,
-    );
-    resp.on_hover_text(format!(
-        "Live stamp preview — {}",
-        match &core.brush.sprite {
-            Some(_) => {
-                "repeat size, rotation, flips and the frame (mask) shape follow \
-                 the texture brush settings"
-            }
-            None => "footprint shape and color follow the brush",
-        }
-    ));
 }
 
 /// Numeric code for the texture paint-window shape (0 round, 1 square, 2
@@ -6038,349 +5683,10 @@ fn brush_cursor_preview(ctx: &egui::Context, core: &mut Core, dab_px: f32) -> eg
     core.settings_preview_flat.as_ref().unwrap().2.id()
 }
 
-/// Paint-window ("frame") selector for texture brushes: the shape that frames
-/// a pattern-locked texture dab (round default, square or diamond). Shown as
-/// shape glyphs (no labels to read — the shape IS the label). Shared by the
-/// Brushes-panel settings strip and the RMB texture menu so the two never
-/// drift apart.
-fn texture_window_ui(ui: &mut Ui, core: &mut Core) {
-    ui.horizontal(|ui| {
-        ui.label("Frame");
-        ui.selectable_value(
-            &mut core.brush.texture_window,
-            crate::brush::Window::Round,
-            "Round",
-        )
-        .on_hover_text("Round frame: the texture dab paints through a soft disc");
-        ui.selectable_value(
-            &mut core.brush.texture_window,
-            crate::brush::Window::Square,
-            "Square",
-        )
-        .on_hover_text("Square frame: the texture dab paints through a soft square");
-        ui.selectable_value(
-            &mut core.brush.texture_window,
-            crate::brush::Window::Diamond,
-            "Diamond",
-        )
-        .on_hover_text("Diamond frame: the texture dab paints through a soft diamond");
-    });
-}
-
 /// Base repeat-cell size (in preview px at `texture_scale = 1`) for the
 /// texture-brush preview.
 const CELL_BASE: f32 = 46.0;
 
-/// Compact brush settings strip for the Brushes panel, shown above the gallery.
-/// Only the texture-behavior settings live here — texture size (world repeat),
-/// its lock, and pattern-lock, plus the stamp transform when a texture brush
-/// has a sprite. The toolbar / RMB menu already carry color, size, hardness,
-/// opacity and spacing, so those aren't duplicated here.
-fn brush_settings_ui(ui: &mut Ui, core: &mut Core) {
-    ui.set_width(ui.available_width());
-    ui.spacing_mut().slider_width = 88.0;
-    panel_heading(ui, "Brush");
-
-    egui::Grid::new("brush_tex")
-        .num_columns(2)
-        .spacing([8.0, 4.0])
-        .show(ui, |ui| {
-            ui.label("Texture size");
-            ui.add(
-                egui::Slider::new(&mut core.brush.texture_scale, 0.25..=4.0)
-                    .logarithmic(true)
-                    .show_value(true),
-            )
-            .on_hover_text(
-                "World size of one texture repeat: bigger = fewer, larger \
-                 repeats per dab; smaller = a denser, finer pattern",
-            );
-            ui.end_row();
-
-            // Lock the pattern's world size so resizing the brush never
-            // stretches the texture — the brush radius only changes the paint
-            // window. The locked size is captured from the next stroke started
-            // after toggling on.
-            ui.label("Lock size");
-            let mut locked = core.brush.texture_locked;
-            let lock_changed = ui
-                .checkbox(&mut locked, "")
-                .on_hover_text(
-                    "Keep the pattern at a fixed world size regardless of brush size: \
-                     resizing the brush grows/shrinks the paint window, not the \
-                     texture tile",
-                )
-                .changed();
-            if lock_changed {
-                if locked {
-                    core.brush.texture_size_lock = 0.0; // recapture at next stroke start
-                }
-                core.brush.texture_locked = locked;
-            }
-            ui.end_row();
-
-            // Pattern-lock: Aligned pins the sprite phase to the stroke-start
-            // anchor so a sweep keeps the pattern glued (world/screen-space
-            // sampling); Dab re-centers the sprite on every dab (rubber stamp,
-            // which smears textures on overlap).
-            ui.label("Pattern-lock");
-            let mut aligned = core.brush.pattern_lock == crate::brush::PatternLock::Aligned;
-            if ui
-                .checkbox(&mut aligned, "")
-                .on_hover_text(
-                    "Anchor the sprite phase to the stroke start instead of \
-                     re-centering it on every dab, so dragging keeps the pattern \
-                     glued instead of smearing it",
-                )
-                .changed()
-            {
-                core.brush.pattern_lock = if aligned {
-                    crate::brush::PatternLock::Aligned
-                } else {
-                    crate::brush::PatternLock::Dab
-                };
-            }
-            ui.end_row();
-        });
-
-    texture_window_ui(ui, core);
-
-    // Stamp transform + load button for texture brushes (or a Texture brush
-    // that still lacks an image, which phases in the load button).
-    if core.brush.sprite.is_some() || core.brush.kind == crate::brush::FootprintKind::Sprite {
-        ui.horizontal_wrapped(|ui| {
-            let _ = load_brush_png_button(ui, core);
-            ui.toggle_value(&mut core.brush.flip_x, "↔")
-                .on_hover_text("Flip sprite horizontally");
-            ui.toggle_value(&mut core.brush.flip_y, "↕")
-                .on_hover_text("Flip sprite vertically");
-            rotation_slider_ui(ui, &mut core.brush.rotation);
-        });
-    }
-}
-
-/// Browsable brush library tab. Lists the current brush, the folder it reads
-/// from, a category filter (subfolders become categories), a compact settings
-/// strip ([`brush_settings_ui`]), and a grid of thumbnails.
-/// Click a brush to make it the active brush.
-fn brushes_ui(ui: &mut Ui, core: &mut Core) {
-    // Cheap-ish folder walk (throttled inside) so dropping a new file onto the
-    // folder shows up while this panel is on screen.
-    core.brushes.refresh();
-
-    ui.horizontal(|ui| {
-        panel_heading(ui, "Brushes");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .button("Rescan")
-                .on_hover_text("Re-read the brush folder now")
-                .clicked()
-            {
-                core.brushes.force_refresh();
-                ui.ctx().request_repaint();
-            }
-        });
-    });
-    ui.label(
-        egui::RichText::new(core.brushes.folder.display().to_string())
-            .small()
-            .weak(),
-    )
-    .on_hover_text(
-        "The folder PixForge reads brushes from: PIXFORGE_BRUSHES, else the brushes/ \
-         folder next to the executable, else ./brushes",
-    );
-    ui.label(
-        egui::RichText::new("Drop PNG/GBR brush files here — subfolders become categories.")
-            .small()
-            .weak(),
-    );
-    if let Some(err) = core.brushes.last_error.clone() {
-        let warn = UiPalette::of(ui).warn;
-        ui.colored_label(warn, egui::RichText::new(format!("Skipped: {err}")).small());
-    }
-
-    if let Some(sel) = core.brushes.selected {
-        if let Some(entry) = core.brushes.entries.get(sel) {
-            // The live preview sits next to the active brush. Copy out the
-            // strings first: the preview borrows `core` mutably (its texture
-            // cache), which must not overlap the immutable brush entry borrow.
-            let name = entry.name.clone();
-            let category = entry.category.clone();
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Active:");
-                        ui.strong(name);
-                    });
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{} px · {}",
-                            core.brush.size as u32, category
-                        ))
-                        .small()
-                        .weak(),
-                    );
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                    brush_preview_ui(ui, core);
-                });
-            });
-        }
-    }
-    ui.separator();
-
-    // Compact settings strip sits directly under the active brush, so whatever
-    // is being tweaked is never hidden below a filter bar.
-    brush_settings_ui(ui, core);
-    ui.separator();
-
-    // Category filter pills live between the settings and the gallery.
-    let mut filter = core.brush_filter.clone();
-    let cats = core.brushes.categories();
-    ui.horizontal_wrapped(|ui| {
-        let all_sel = filter == "All";
-        if ui.selectable_label(all_sel, "All").clicked() {
-            filter = "All".to_string();
-        }
-        for cat in &cats {
-            let sel = filter == *cat;
-            if ui.selectable_label(sel, cat).clicked() {
-                filter = cat.clone();
-            }
-        }
-    });
-    core.brush_filter = filter;
-    ui.separator();
-
-    let indices: Vec<usize> = core
-        .brushes
-        .entries
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| core.brush_filter == "All" || e.category == core.brush_filter)
-        .map(|(i, _)| i)
-        .collect();
-
-    // Rebuild thumbnail textures when the entry list changed.
-    let sig = core.brushes.signature().to_string();
-    if sig != core.brush_thumb_sig {
-        core.brush_thumbs.clear();
-        core.brush_thumb_sig = sig;
-    }
-    for &i in &indices {
-        if !core.brush_thumbs.contains_key(&i) {
-            let img = brush_thumb_image(&core.brushes.entries[i].sprite);
-            core.brush_thumbs.insert(
-                i,
-                ui.ctx().load_texture(
-                    format!("brush_thumb_{i}"),
-                    img,
-                    egui::TextureOptions::LINEAR,
-                ),
-            );
-        }
-    }
-
-    let mut clicked: Option<usize> = None;
-    let pal = UiPalette::of(ui);
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            if indices.is_empty() {
-                ui.label("No brushes in this category.");
-                return;
-            }
-            ui.horizontal_wrapped(|ui| {
-                for &i in &indices {
-                    let entry = &core.brushes.entries[i];
-                    let selected = core.brushes.selected == Some(i);
-                    let (rect, resp) =
-                        ui.allocate_exact_size(egui::vec2(80.0, 100.0), egui::Sense::click());
-                    let painter = ui.painter_at(rect);
-
-                    painter.rect_filled(
-                        rect,
-                        egui::CornerRadius::same(RADIUS_CARD),
-                        if selected || resp.hovered() {
-                            pal.card_active
-                        } else {
-                            pal.card
-                        },
-                    );
-
-                    let img_rect = egui::Rect::from_center_size(
-                        egui::pos2(rect.center().x, rect.top() + 34.0),
-                        egui::vec2(62.0, 62.0),
-                    );
-                    if let Some(thumb) = core.brush_thumbs.get(&i) {
-                        painter.image(
-                            thumb.id(),
-                            img_rect,
-                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                            egui::Color32::WHITE,
-                        );
-                    }
-                    // Subtle frame so the thumbnail reads on any card fill.
-                    painter.rect_stroke(
-                        img_rect,
-                        egui::CornerRadius::same(RADIUS_CHIP),
-                        egui::Stroke::new(1.0, pal.card_border),
-                        egui::StrokeKind::Inside,
-                    );
-                    // Selection/hover highlight wraps the whole card so it sits
-                    // flush with the background rectangle.
-                    let stroke = if selected {
-                        egui::Stroke::new(2.0, ACCENT)
-                    } else if resp.hovered() {
-                        egui::Stroke::new(1.5, ACCENT_HOVER)
-                    } else {
-                        egui::Stroke::NONE
-                    };
-                    if stroke != egui::Stroke::NONE {
-                        painter.rect_stroke(
-                            rect,
-                            egui::CornerRadius::same(RADIUS_CARD),
-                            stroke,
-                            egui::StrokeKind::Inside,
-                        );
-                    }
-
-                    painter.text(
-                        egui::pos2(rect.center().x, rect.bottom() - 10.0),
-                        egui::Align2::CENTER_CENTER,
-                        truncate_mid(&entry.name, 13),
-                        egui::FontId::proportional(11.0),
-                        if selected { ACCENT } else { pal.chrome_text },
-                    );
-
-                    if resp.clicked() {
-                        clicked = Some(i);
-                    }
-                    if let Some(path) = &entry.path {
-                        let _ = resp.clone().on_hover_text(format!(
-                            "{}\n{}",
-                            entry.name,
-                            path.display()
-                        ));
-                    } else {
-                        let _ = resp
-                            .clone()
-                            .on_hover_text(format!("{} (built-in)", entry.name));
-                    }
-                }
-            });
-        });
-
-    if let Some(i) = clicked {
-        apply_brush(core, i);
-    }
-}
-
-/// Color palette panel: add/remove palettes and swatches, pick colors into the
-/// brush, and import/export palettes (GIMP `.gpl`, JASC `.pal`, or plain text).
-/// The palette library is persisted next to the UI layout; the active palette
-/// also feeds the RMB brush menu's quick-pick grid.
 /// Snapshot the palette library before a mutation so Ctrl+Z can restore it.
 /// Keeps at most 64 steps; redo is cleared on a fresh edit.
 fn record_palette(core: &mut Core) {
@@ -6409,270 +5715,6 @@ fn expire_palette_confirm(core: &mut Core) {
     }
 }
 
-fn palette_ui(ui: &mut Ui, core: &mut Core) {
-    if core.palettes.is_empty() {
-        core.palettes = default_palettes();
-        core.active_palette = 0;
-    }
-    if core.active_palette >= core.palettes.len() {
-        core.active_palette = 0;
-    }
-
-    expire_palette_confirm(core);
-
-    panel_heading(ui, "Palette");
-
-    let mut dirty = false;
-
-    // Select / create / import / export / delete palettes.
-    let mut selected = core.active_palette;
-    ui.horizontal(|ui| {
-        let names: Vec<String> = core.palettes.iter().map(|p| p.name.clone()).collect();
-        egui::ComboBox::from_id_salt("palette_choose")
-            .selected_text(names.get(selected).map(String::as_str).unwrap_or(""))
-            .show_ui(ui, |ui| {
-                for (i, name) in names.iter().enumerate() {
-                    if ui.selectable_label(i == selected, name).clicked() {
-                        selected = i;
-                    }
-                }
-            });
-        if ui
-            .button("New")
-            .on_hover_text("Create an empty palette")
-            .clicked()
-        {
-            record_palette(core);
-            core.palettes.push(crate::palette::Palette {
-                name: format!("Palette {}", core.palettes.len() + 1),
-                colors: Vec::new(),
-            });
-            selected = core.palettes.len() - 1;
-            dirty = true;
-        }
-        if ui
-            .button("Import…")
-            .on_hover_text("Load a .gpl, .pal or text palette")
-            .clicked()
-        {
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Palettes", &["gpl", "pal", "txt"])
-                .pick_file()
-            {
-                match std::fs::read(&path) {
-                    Ok(bytes) => {
-                        let stem = path
-                            .file_stem()
-                            .map(|s| s.to_string_lossy().to_string())
-                            .unwrap_or_else(|| "Imported".to_string());
-                        let pal = crate::palette::parse_palette(&bytes, &stem);
-                        core.status = format!(
-                            "Imported palette “{}” — {} colors",
-                            pal.name,
-                            pal.colors.len()
-                        );
-                        record_palette(core);
-                        core.palettes.push(pal);
-                        selected = core.palettes.len() - 1;
-                        dirty = true;
-                    }
-                    Err(e) => core.status = format!("Import failed: {e}"),
-                }
-            }
-        }
-        if ui
-            .button("Export…")
-            .on_hover_text("Save the active palette as a GIMP .gpl file")
-            .clicked()
-        {
-            let name = core.palettes[selected].name.clone();
-            let file_name = sanitize_file_name(&name) + ".gpl";
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("GIMP palette", &["gpl"])
-                .set_file_name(&file_name)
-                .save_file()
-            {
-                let gpl = core.palettes[selected].to_gpl();
-                match std::fs::write(&path, gpl.as_bytes()) {
-                    Ok(()) => core.status = format!("Exported palette “{name}”"),
-                    Err(e) => core.status = format!("Export failed: {e}"),
-                }
-            }
-        }
-        if ui
-            .button("Restore stock")
-            .on_hover_text(
-                "Re-add every built-in palette; overwrites stock palettes that \
-                 were cleared or edited (Ctrl+Z restores the edited library)",
-            )
-            .clicked()
-        {
-            record_palette(core);
-            restore_stock_palettes(&mut core.palettes, true);
-            core.status = "Restored stock palettes".to_string();
-            dirty = true;
-        }
-        let delete_armed = core
-            .palette_confirm
-            .as_ref()
-            .is_some_and(|(id, _)| *id == PALETTE_CONFIRM_DELETE);
-        let delete_label = if delete_armed {
-            "Delete? Click again"
-        } else {
-            "Delete"
-        };
-        let delete_resp = ui
-            .add_enabled(core.palettes.len() > 1, egui::Button::new(delete_label))
-            .on_hover_text("Remove the active palette (Ctrl+Z restores)");
-        if delete_resp.clicked() {
-            if delete_armed {
-                record_palette(core);
-                core.palettes.remove(selected);
-                selected = selected.min(core.palettes.len() - 1);
-                core.palette_confirm = None;
-                core.status = "Deleted palette".to_string();
-                dirty = true;
-            } else {
-                core.palette_confirm = Some((PALETTE_CONFIRM_DELETE, std::time::Instant::now()));
-            }
-        }
-    });
-    core.active_palette = selected;
-
-    // Rename the active palette inline. Snapshot the library *before* the
-    // widget so Ctrl+Z walks the rename back keystroke by keystroke.
-    let rename_stash = core.palettes.clone();
-    ui.horizontal(|ui| {
-        ui.label("Name:");
-        let resp = ui.text_edit_singleline(&mut core.palettes[core.active_palette].name);
-        if resp.changed() {
-            core.palette_prev.push(rename_stash);
-            if core.palette_prev.len() > 64 {
-                core.palette_prev.remove(0);
-            }
-            core.palette_redo.clear();
-            core.palette_edit_pending = true;
-            dirty = true;
-        }
-    });
-    ui.separator();
-
-    // Add the current brush color to the palette.
-    let cur = core.brush.color;
-    let at_cap = core.palettes[core.active_palette].colors.len() >= 256;
-    ui.horizontal(|ui| {
-        let pal = UiPalette::of(ui);
-        let chip = egui::CornerRadius::same(RADIUS_CHIP);
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
-        ui.painter().rect_filled(
-            rect,
-            chip,
-            egui::Color32::from_rgba_unmultiplied(cur[0], cur[1], cur[2], cur[3]),
-        );
-        ui.painter().rect_stroke(
-            rect,
-            chip,
-            egui::Stroke::new(1.0, pal.card_border),
-            egui::StrokeKind::Inside,
-        );
-        ui.label(format!(
-            "#{:02X}{:02X}{:02X} α{:02X}",
-            cur[0], cur[1], cur[2], cur[3]
-        ));
-        if ui
-            .add_enabled(!at_cap, egui::Button::new("Add current"))
-            .on_hover_text("Adds the brush color to the active palette")
-            .clicked()
-        {
-            record_palette(core);
-            core.palettes[core.active_palette].colors.push(cur);
-            core.status = "Added brush color to palette".to_string();
-            dirty = true;
-        }
-        let clear_armed = core
-            .palette_confirm
-            .as_ref()
-            .is_some_and(|(id, _)| *id == PALETTE_CONFIRM_CLEAR);
-        let clear_label = if clear_armed {
-            "Clear? Click again"
-        } else {
-            "Clear"
-        };
-        if ui
-            .button(clear_label)
-            .on_hover_text("Remove every color from the active palette (Ctrl+Z restores)")
-            .clicked()
-        {
-            if clear_armed {
-                record_palette(core);
-                core.palettes[core.active_palette].colors.clear();
-                core.palette_confirm = None;
-                core.status = "Cleared palette".to_string();
-                dirty = true;
-            } else {
-                core.palette_confirm = Some((PALETTE_CONFIRM_CLEAR, std::time::Instant::now()));
-            }
-        }
-    });
-    ui.separator();
-
-    // Swatch grid: click picks into the brush, right-click removes a color.
-    let count = core.palettes[core.active_palette].colors.len();
-    ui.label(
-        egui::RichText::new(format!("{count} colors — click picks, right-click removes"))
-            .small()
-            .weak(),
-    );
-    let colors: Vec<[u8; 4]> = core.palettes[core.active_palette].colors.clone();
-    let spotlight = core.icons.trash.clone();
-    let mut remove: Option<usize> = None;
-    ui.horizontal_wrapped(|ui| {
-        for (i, c) in colors.iter().enumerate() {
-            let rgb = [c[0], c[1], c[2]];
-            let resp = swatch_button(ui, rgb);
-            if resp.secondary_clicked() {
-                remove = Some(i);
-            }
-            if resp.hovered() {
-                let size = 13.0;
-                let img_rect = egui::Rect::from_min_size(
-                    resp.rect.right_top() + egui::vec2(-size, 0.0),
-                    egui::vec2(size, size),
-                );
-                ui.painter()
-                    .rect_filled(img_rect, 2.0, egui::Color32::from_black_alpha(160));
-                ui.painter().image(
-                    spotlight.id(),
-                    img_rect,
-                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                    egui::Color32::WHITE,
-                );
-            }
-            if resp.clicked() {
-                core.brush.color = *c;
-                core.status = format!("Palette #{:02X}{:02X}{:02X}", c[0], c[1], c[2]);
-            }
-        }
-    });
-    if let Some(i) = remove {
-        record_palette(core);
-        core.palettes[core.active_palette].colors.remove(i);
-        core.status = "Removed color from palette".to_string();
-        dirty = true;
-    }
-    if colors.is_empty() {
-        ui.label(
-            egui::RichText::new("No colors yet — pick a color and use “Add current”.")
-                .small()
-                .weak(),
-        );
-    }
-
-    if dirty {
-        save_palettes(&core.palettes);
-    }
-}
-
 /// Strips characters that would be awkward in a file name used as an export
 /// suggestion (the exporter still lets the user pick any path).
 fn sanitize_file_name(name: &str) -> String {
@@ -6695,6 +5737,31 @@ fn sanitize_file_name(name: &str) -> String {
 /// Sets the brush from a library entry, keeping the current tool active (the
 /// footprint changes; an eraser in use stays an eraser) and clearing any stale
 /// stamp transform.
+/// Re-attach the saved library brush's texture on startup. A texture brush
+/// whose texture can't be found becomes Round: the stamp would paint a round
+/// dab anyway, and the cursor must show what actually lands on the surface.
+fn restore_brush_entry(core: &mut Core, entry: Option<&(String, String)>) {
+    core.brushes.refresh();
+    let found = entry.and_then(|(name, cat)| {
+        core.brushes
+            .entries
+            .iter()
+            .position(|e| &e.name == name && &e.category == cat)
+    });
+    if let Some(i) = found {
+        core.brushes.selected = Some(i);
+        let e = &core.brushes.entries[i];
+        if core.brush.kind == crate::brush::FootprintKind::Sprite
+            && !matches!(e.kind, crate::brushes::BrushKind::Shape(_))
+        {
+            core.brush.sprite = Some(e.sprite.clone());
+        }
+    }
+    if core.brush.kind == crate::brush::FootprintKind::Sprite && core.brush.sprite.is_none() {
+        core.brush.kind = crate::brush::FootprintKind::Round;
+    }
+}
+
 fn apply_brush(core: &mut Core, index: usize) {
     use crate::brushes::BrushKind;
     let Some(entry) = core.brushes.entries.get(index) else {
@@ -6719,8 +5786,13 @@ fn apply_brush(core: &mut Core, index: usize) {
     core.brush.rotation = 0.0;
     core.brush.flip_x = false;
     core.brush.flip_y = false;
-    // Keep the current tool: picking a brush in Eraser mode stays Eraser, in
-    // Fill stays Fill, etc. Only the footprint changes.
+    // Eraser and Fill keep going with the new brush. The Rectangle Stamp
+    // and the color picker ignore the brush entirely, so picking a brush
+    // there means "paint with this": switch to the Brush tool, or the pick
+    // looks like it did nothing (a Diamond still painting squares).
+    if matches!(core.active_tool, 3 | 4) {
+        core.active_tool = 0;
+    }
     core.status = format!("Brush: {} · {}", entry.name, entry.category);
     core.brushes.selected = Some(index);
 }
@@ -6738,19 +5810,6 @@ fn brush_thumb_image(sprite: &crate::io::TextureData) -> ColorImage {
         })
         .collect();
     ColorImage::new([sprite.width as usize, sprite.height as usize], pixels)
-}
-
-/// Shortens a brush name for its thumbnail label, keeping the ends.
-fn truncate_mid(s: &str, max: usize) -> String {
-    let count = s.chars().count();
-    if count <= max {
-        return s.to_string();
-    }
-    let keep = max.saturating_sub(1);
-    let cutoff = keep / 2;
-    let head: String = s.chars().take(cutoff).collect();
-    let tail: String = s.chars().skip(count - cutoff).collect();
-    format!("{head}…{tail}")
 }
 
 /// Where the brush library lives: `$PIXFORGE_BRUSHES` if set, else a
@@ -6777,73 +5836,6 @@ fn brushes_folder() -> std::path::PathBuf {
 }
 
 fn texture_ui(ui: &mut Ui, core: &mut Core) {
-    panel_heading(ui, "Texture Editor");
-
-    let res_options = [256u32, 512, 1024];
-    if core.mesh.is_some() {
-        ui.horizontal(|ui| {
-            ui.label("Longest side:");
-            for res in res_options {
-                if ui
-                    .selectable_label(core.atlas_res == res, res.to_string())
-                    .clicked()
-                {
-                    core.atlas_res = res;
-                }
-            }
-        });
-        ui.horizontal(|ui| {
-            let has_tex = core.mesh.as_ref().is_some_and(|m| !m.layers.is_empty());
-            let resize_clicked = has_tex && ui.button("Resize").clicked();
-            let blank_clicked = ui
-                .button("Blank…")
-                .on_hover_text("Replace with a clean canvas at the selected size")
-                .clicked();
-            if resize_clicked {
-                let target = core.atlas_res;
-                if let Some(mesh) = core.mesh.as_mut() {
-                    if let Some(tex) = mesh.active_layer_texture() {
-                        if tex.width.max(tex.height) != target {
-                            core.history.record(snapshot_of(mesh));
-                            for layer in &mut mesh.layers {
-                                layer.texture = crate::io::resize_atlas(&layer.texture, target);
-                            }
-                            finish_texture_change(core, format!("Resized atlas to {target}px"));
-                        }
-                    }
-                }
-            }
-            if blank_clicked {
-                if let Some(mesh) = core.mesh.as_mut() {
-                    let (cw, ch) = mesh
-                        .active_layer_texture()
-                        .map_or((0, 0), |t| (t.width, t.height));
-                    let target = core.atlas_res;
-                    let (bw, bh) = if cw.max(ch) == 0 {
-                        (target, target)
-                    } else {
-                        let scale = target as f32 / cw.max(ch).max(1) as f32;
-                        (
-                            (cw as f32 * scale).round().max(1.0) as u32,
-                            (ch as f32 * scale).round().max(1.0) as u32,
-                        )
-                    };
-                    core.history.record(snapshot_of(mesh));
-                    mesh.layers.clear();
-                    mesh.layers.push(crate::io::Layer::blank(
-                        "Layer 1",
-                        bw,
-                        bh,
-                        [240, 240, 240, 255],
-                    ));
-                    mesh.active_layer = 0;
-                    finish_texture_change(core, format!("New blank canvas {bw}x{bh}"));
-                }
-            }
-        });
-        ui.separator();
-    }
-
     let gen = core.preview_gen;
     let dims = core
         .mesh
@@ -6925,23 +5917,6 @@ fn texture_ui(ui: &mut Ui, core: &mut Core) {
                 core.canvas2d.needs_fit = false;
             }
 
-            // Static toolbar row: live zoom readout, Fit / 100%, and the
-            // 2D UV-overlay toggle. The 3D-viewport overlays (UV checker /
-            // UV grid) live in the 3D viewport's own floating bar.
-            ui.horizontal(|ui| {
-                ui.label(format!("{:.0}%", core.canvas2d.zoom * 100.0));
-                if ui.button("Fit").clicked() {
-                    core.canvas2d.needs_fit = true;
-                }
-                if ui.button("100%").clicked() {
-                    core.canvas2d.zoom = 1.0;
-                    core.canvas2d.center = egui::Vec2::ZERO;
-                }
-                ui.separator();
-                ui.checkbox(&mut core.show_uv_overlay, "Show UV overlay")
-                    .on_hover_text("UV wireframe over the 2D canvas");
-            });
-            ui.separator();
 
             // The canvas widget fills the whole panel; a dark backdrop sits
             // behind the atlas.
@@ -6950,26 +5925,8 @@ fn texture_ui(ui: &mut Ui, core: &mut Core) {
             let pal = UiPalette::of(ui);
             ui.painter().rect_filled(rect, 0.0, pal.well);
 
-            // Toggleable brush picker (tool strip) over the preview's left edge,
-            // sliding in/out on T — same animation as the 3D viewport's T-bar.
-            let strip_target = if core.show_brush_picker { 1.0 } else { 0.0 };
-            if (core.brush_picker_anim - strip_target).abs() > 1e-3 {
-                let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1);
-                let dir = if strip_target > core.brush_picker_anim {
-                    1.0
-                } else {
-                    -1.0
-                };
-                core.brush_picker_anim =
-                    (core.brush_picker_anim + dir * dt / STRIP_ANIM_S).clamp(0.0, 1.0);
-                ui.ctx().request_repaint();
-            }
-            let anim = core.brush_picker_anim;
-            let strip_rect = tool_strip_rect(rect.min, anim);
-
-            // Per-panel T toggle for the 2D brush picker: consume the key only while
-            // the pointer hovers the canvas (or the picker itself), so the 3D
-            // viewport keeps its own instance of the same action.
+            // T over the canvas toggles the toolbar, like over the 3D view.
+            let strip_rect = egui::Rect::NOTHING;
             let bind_2d = *core.shortcuts.get(ShortcutAction::ToggleTools2d);
             if core.recording.is_none()
                 && (ui.rect_contains_pointer(rect)
@@ -6981,11 +5938,11 @@ fn texture_ui(ui: &mut Ui, core: &mut Core) {
                     .ctx()
                     .input_mut(|i| i.consume_key(bind_2d.modifiers_of(), bind_2d.key_of()))
             {
-                core.show_brush_picker = !core.show_brush_picker;
-                core.status = if core.show_brush_picker {
-                    "Texture tools: on (toggle: Preferences)".to_string()
+                core.show_tool_strip = !core.show_tool_strip;
+                core.status = if core.show_tool_strip {
+                    "Toolbar shown".to_string()
                 } else {
-                    "Texture tools: off (toggle: Preferences)".to_string()
+                    "Toolbar hidden".to_string()
                 };
             }
 
@@ -7006,8 +5963,8 @@ fn texture_ui(ui: &mut Ui, core: &mut Core) {
 
             // RMB pops up the brush menu over the canvas, exactly like the 3D
             // viewport (color, pick, brush type, accumulate, load PNG).
-            let secondary_clicked = ui.input(|i| i.pointer.secondary_clicked());
-            if hovered && secondary_clicked && !core.brush_menu_open {
+            let secondary_pressed = ui.input(|i| i.pointer.secondary_pressed());
+            if hovered && secondary_pressed && !core.brush_menu_open {
                 if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
                     core.brush_menu_open = true;
                     core.brush_menu_pos = Some(pos);
@@ -7029,11 +5986,65 @@ fn texture_ui(ui: &mut Ui, core: &mut Core) {
                 core.canvas2d.needs_fit = true;
             }
 
-            // Pan: hold the middle mouse button and drag (Krita/Blender style).
-            if hovered && ui.input(|i| i.pointer.middle_down()) {
+            // Pan: drag with the middle mouse button, or hold Space and drag
+            // with the left one (for trackpads and pens). A Space pan holds
+            // until the button is released, so it never turns into a stroke.
+            let space_held = !ui.ctx().egui_wants_keyboard_input()
+                && ui.input(|i| i.key_down(egui::Key::Space));
+            if hovered && space_held && pressed {
+                core.canvas2d.space_panning = true;
+            }
+            if !primary_down {
+                core.canvas2d.space_panning = false;
+            }
+            let space_panning = core.canvas2d.space_panning;
+            if (hovered && ui.input(|i| i.pointer.middle_down())) || space_panning {
                 let delta = ui.input(|i| i.pointer.delta());
                 if delta != egui::Vec2::ZERO {
                     core.canvas2d.center += egui::vec2(delta.x, delta.y);
+                    ui.ctx().request_repaint();
+                }
+            }
+            if hovered && space_held {
+                ui.ctx().set_cursor_icon(if space_panning {
+                    egui::CursorIcon::Grabbing
+                } else {
+                    egui::CursorIcon::Grab
+                });
+            }
+
+            // Zoom about a screen point, keeping the texel under it fixed.
+            let zoom_about = |c: &mut Canvas2D, new_zoom: f32, at: Option<egui::Pos2>| {
+                let new_zoom = new_zoom.clamp(0.01, 64.0);
+                if new_zoom == c.zoom {
+                    return;
+                }
+                let at = at.unwrap_or(rect.center());
+                let factor = new_zoom / c.zoom;
+                // The image center moves away from `at` by the same factor.
+                let img_center = rect.center() + c.center;
+                c.center = at + (img_center - at) * factor - rect.center();
+                c.zoom = new_zoom;
+            };
+            // Pinch (and Ctrl + wheel, which egui reports the same way).
+            let pinch = ui.input(|i| i.zoom_delta());
+            if hovered && pinch != 1.0 {
+                let z = core.canvas2d.zoom * pinch;
+                zoom_about(&mut core.canvas2d, z, pointer);
+                ui.ctx().request_repaint();
+            }
+            // + / - step by powers of two so pixel art lands on whole zooms.
+            if hovered && core.recording.is_none() && !ui.ctx().egui_wants_keyboard_input() {
+                let (zin, zout) = ui.input(|i| {
+                    (
+                        i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals),
+                        i.key_pressed(egui::Key::Minus),
+                    )
+                });
+                if zin || zout {
+                    let step = core.canvas2d.zoom.log2();
+                    let step = if zin { step.floor() + 1.0 } else { step.ceil() - 1.0 };
+                    zoom_about(&mut core.canvas2d, step.exp2(), pointer);
                     ui.ctx().request_repaint();
                 }
             }
@@ -7047,7 +6058,7 @@ fn texture_ui(ui: &mut Ui, core: &mut Core) {
             } else {
                 scroll.x
             };
-            if hovered && scroll_amount != 0.0 {
+            if hovered && scroll_amount != 0.0 && pinch == 1.0 {
                 if shift {
                     let factor = 1.0 - scroll_amount * 0.015;
                     core.brush.size = (core.brush.size * factor).clamp(1.0, 300.0);
@@ -7092,6 +6103,9 @@ fn texture_ui(ui: &mut Ui, core: &mut Core) {
                 egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                 egui::Color32::WHITE,
             );
+            if core.show_pixel_grid {
+                draw_pixel_grid(&p, img_rect, tw, th, core.canvas2d.zoom, pal.dark);
+            }
             draw_uv_overlay(ui, img_rect, p.clip_rect(), core);
             p.rect_stroke(
                 img_rect,
@@ -7099,25 +6113,89 @@ fn texture_ui(ui: &mut Ui, core: &mut Core) {
                 egui::Stroke::new(1.0, pal.well_border),
                 egui::StrokeKind::Outside,
             );
-            p.text(
-                rect.right_top() + egui::vec2(-6.0, 6.0),
-                egui::Align2::RIGHT_TOP,
-                "MMB drag: pan · wheel: zoom · shift+wheel: brush size",
-                egui::FontId::proportional(12.0),
-                pal.chrome_text_weak,
-            );
-            p.text(
-                rect.left_bottom() + egui::vec2(6.0, -6.0),
-                egui::Align2::LEFT_BOTTOM,
-                format!("{} × {} @ {:.0}%", tw, th, core.canvas2d.zoom * 100.0),
-                egui::FontId::proportional(12.0),
-                pal.chrome_text,
-            );
-
-            // The brush picker (T-bar) floats on top of everything, like the
-            // 3D viewport's tool strip.
-            if core.show_brush_picker || anim > 0.0 {
-                view_tool_strip(ui, core, strip_rect);
+            // Zoom pill floating in the canvas corner (size + zoom readout,
+            // Fit, 1:1) instead of a toolbar row eating vertical space.
+            {
+                // Texel under the cursor and its on-screen (composited) colour.
+                let hover_texel = pointer
+                    .filter(|p| hovered && img_rect.contains(*p))
+                    .map(|p| {
+                        let x = (((p.x - img_rect.min.x) / img_rect.width()) * tw_f) as u32;
+                        let y = (((p.y - img_rect.min.y) / img_rect.height()) * th_f) as u32;
+                        (x.min(tw - 1), y.min(th - 1))
+                    });
+                let hover_rgba = hover_texel.and_then(|(x, y)| {
+                    let r = core.mesh.as_ref()?.flattened_atlas_region(x, y, 1, 1)?;
+                    Some([r.rgba[0], r.rgba[1], r.rgba[2], r.rgba[3]])
+                });
+                let pill = egui::Rect::from_min_size(
+                    rect.left_bottom() + egui::vec2(8.0, -30.0),
+                    egui::vec2((rect.width() - 16.0).max(0.0), 22.0),
+                );
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(pill)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                egui::Frame::new()
+                    .fill(pal.header.gamma_multiply(0.92))
+                    .corner_radius(crate::ui_kit::RADIUS)
+                    .inner_margin(egui::Margin::symmetric(6, 1))
+                    .show(&mut child, |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{tw} × {th}  ·  {:.0}%",
+                                core.canvas2d.zoom * 100.0
+                            ))
+                            .size(11.5)
+                            .color(pal.chrome_text_weak),
+                        );
+                        if let Some((x, y)) = hover_texel {
+                            ui.label(
+                                egui::RichText::new(format!("·  {x}, {y}"))
+                                    .size(11.5)
+                                    .monospace()
+                                    .color(pal.chrome_text_weak),
+                            );
+                            if let Some([r, g, b, a]) = hover_rgba {
+                                let (sw, _) = ui.allocate_exact_size(
+                                    egui::vec2(10.0, 10.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().rect_filled(
+                                    sw,
+                                    1.0,
+                                    egui::Color32::from_rgba_unmultiplied(r, g, b, a),
+                                );
+                                ui.painter().rect_stroke(
+                                    sw,
+                                    1.0,
+                                    egui::Stroke::new(1.0, pal.well_border),
+                                    egui::StrokeKind::Outside,
+                                );
+                                ui.label(
+                                    egui::RichText::new(format!("#{r:02X}{g:02X}{b:02X}  α{a}"))
+                                        .size(11.5)
+                                        .monospace()
+                                        .color(pal.chrome_text_weak),
+                                );
+                            }
+                        }
+                        if crate::ui_kit::button(ui, "Fit", crate::ui_kit::Btn::Normal)
+                            .on_hover_text("Fit the texture to the view")
+                            .clicked()
+                        {
+                            core.canvas2d.needs_fit = true;
+                        }
+                        if crate::ui_kit::button(ui, "1:1", crate::ui_kit::Btn::Normal)
+                            .on_hover_text("Actual pixels (100%)")
+                            .clicked()
+                        {
+                            core.canvas2d.zoom = 1.0;
+                            core.canvas2d.center = egui::Vec2::ZERO;
+                        }
+                    });
             }
 
             let mut painted = false;
@@ -7125,14 +6203,25 @@ fn texture_ui(ui: &mut Ui, core: &mut Core) {
             // around it, where pan/zoom still work) so a stroke outside the
             // texture never gets force-clamped to its edge.
             let editing_locked = core.active_tool != 3
-                && core.mesh.as_ref().map(active_layer_locked).unwrap_or(false);
+                && (core.mesh.as_ref().map(active_layer_locked).unwrap_or(false)
+                    || decals::active(core));
             let over_image = pointer.is_some_and(|p| img_rect.contains(p));
             // With no layers there is nothing to paint into: the 3D stamp path
             // returns early on the same condition (paint.rs stamp_texels), and
             // the `active_layer_texture_mut().unwrap()` calls below would panic.
             let has_layer = core.mesh.as_ref().is_some_and(|m| !m.layers.is_empty());
+            // Only presses that started on the canvas paint (see the 3D view).
+            // egui clears the press origin on the release frame, so a stroke
+            // already in progress counts as started here.
+            let pressed_here = ui
+                .input(|i| i.pointer.press_origin())
+                .is_some_and(|p| rect.contains(p))
+                || (released && core.stroke_2d.is_some());
             if hovered
                 && over_image
+                && pressed_here
+                && !space_held
+                && !space_panning
                 && !editing_locked
                 && has_layer
                 && !core.brush_menu_open
@@ -7156,6 +6245,24 @@ fn texture_ui(ui: &mut Ui, core: &mut Core) {
                         // The chosen shape is restored after the stroke branch.
                         core.brush.mode = mode;
                         let prev_kind = core.brush.kind;
+                        // Only a press on the mesh gets a layer made for it:
+                        // off the mesh nothing is painted.
+                        if pressed
+                            && matches!(core.active_tool, 0 | 2)
+                            && ((core.active_tool == 0 && !core.clip_2d_to_island)
+                                || core.mesh.as_ref().is_some_and(|m| {
+                                    crate::paint::uv_hit_triangle(m, (u, v)).is_some()
+                                }))
+                        {
+                            ensure_paint_layer(core);
+                        }
+                        // Mask painting: white reveals, erase hides. Restored
+                        // with `prev_kind` on every way out of this branch.
+                        let paint_mask = painting_mask(core);
+                        let prev_color = core.brush.color;
+                        if paint_mask {
+                            core.brush.color = MASK_PAINT;
+                        }
                         if core.active_tool == 4 {
                             core.brush.kind = crate::brush::FootprintKind::Square;
                         }
@@ -7205,13 +6312,15 @@ fn texture_ui(ui: &mut Ui, core: &mut Core) {
                             // triangle first.
                             if pressed {
                                 if let Some(mesh) = core.mesh.as_mut() {
-                                    if crate::paint::fill_region_uv(
-                                        mesh,
-                                        (u, v),
-                                        core.brush.color,
-                                        core.brush.opacity,
-                                        core.fill_tolerance,
-                                    ) {
+                                    if on_paint_target(mesh, paint_mask, |mesh| {
+                                        crate::paint::fill_region_uv(
+                                            mesh,
+                                            (u, v),
+                                            core.brush.color,
+                                            core.brush.opacity,
+                                            core.fill_tolerance,
+                                        )
+                                    }) {
                                         core.palette_edit_pending = false;
                                         if let Some(m) = core.mesh.as_ref() {
                                             core.history.record(snapshot_of(m));
@@ -7277,52 +6386,59 @@ fn texture_ui(ui: &mut Ui, core: &mut Core) {
                                 // Built once per stroke: rasterizing the island's
                                 // texels costs far more than any single dab, so a
                                 // per-dab rebuild would dominate the frame.
-                                let island = core
-                                    .mesh
-                                    .as_ref()
-                                    .and_then(|m| crate::paint::uv_island_mask(m, (u, v)));
+                                let island = if core.clip_2d_to_island {
+                                    core.mesh
+                                        .as_ref()
+                                        .and_then(|m| crate::paint::uv_island_mask(m, (u, v)))
+                                        .map(Some)
+                                } else {
+                                    Some(None) // unclipped by choice
+                                };
                                 // A press that lands off the mesh has no island to
                                 // lock to, and must paint NOTHING. It is not
                                 // "no clipping" — passing that through would put
                                 // the unclipped disc straight back on the atlas.
-                                // NOTE: no early `return` here; it would skip the
-                                // `core.brush.kind = prev_kind` restore below and
-                                // leave the Rect tool latched on.
-                                let Some(island) = island else {
-                                    core.status =
-                                        "Not on the mesh — painting only affects the UV island under the cursor"
-                                            .to_string();
-                                    core.brush.kind = prev_kind;
-                                    return;
-                                };
-                                core.stroke_2d = Some(StrokeState {
-                                    last: egui::pos2(u, v),
-                                    start: egui::pos2(u, v),
-                                    last_dab: egui::pos2(u, v),
-                                    acc: 0.0,
-                                    next_t: 0.0,
-                                    accel: None,
-                                    stroke_alpha,
-                                    pattern,
-                                    unwrap: None,
-                                    island: Some(island),
-                                });
-                                if let Some(mesh) = core.mesh.as_mut() {
-                                    let mut dirty = mesh.dirty;
-                                    let st = core.stroke_2d.as_mut().unwrap();
-                                    crate::paint::stamp_2d(
-                                        mesh.active_layer_texture_mut().unwrap(),
-                                        (u, v),
-                                        brush_r_texels,
-                                        &core.brush,
-                                        &mut dirty,
-                                        st.stroke_alpha.as_deref_mut(),
-                                        st.pattern.as_ref(),
-                                        st.island.as_ref(),
-                                    );
-                                    mesh.dirty = dirty;
+                                // Falls through to the restores below instead
+                                // of returning, so the cursor and the brush
+                                // menu still draw this frame.
+                                if let Some(island) = island {
+                                    core.stroke_2d = Some(StrokeState {
+                                        last: egui::pos2(u, v),
+                                        start: egui::pos2(u, v),
+                                        last_dab: egui::pos2(u, v),
+                                        acc: 0.0,
+                                        next_t: 0.0,
+                                        accel: None,
+                                        stroke_alpha,
+                                        pattern,
+                                        unwrap: None,
+                                        unwrap_upload: None,
+                                        island,
+                                    });
+                                    if let Some(mesh) = core.mesh.as_mut() {
+                                        let mut dirty = mesh.dirty;
+                                        let st = core.stroke_2d.as_mut().unwrap();
+                                        on_paint_target(mesh, paint_mask, |mesh| {
+                                            crate::paint::stamp_2d(
+                                                mesh.active_layer_texture_mut().unwrap(),
+                                                (u, v),
+                                                brush_r_texels,
+                                                &core.brush,
+                                                &mut dirty,
+                                                st.stroke_alpha.as_deref_mut(),
+                                                st.pattern.as_ref(),
+                                                st.island.as_ref(),
+                                            )
+                                        });
+                                        mesh.dirty = dirty;
+                                    }
+                                    painted = true;
+                                } else {
+                                    core.status = "Not on the mesh — painting only affects the UV \
+                                                   island under the cursor (turn off Clip to island \
+                                                   to paint anywhere)"
+                                        .to_string();
                                 }
-                                painted = true;
                             } else if let Some(st) = core.stroke_2d.as_mut() {
                                 // Dab-to-dab travel is accumulated in *texel*
                                 // space: spacing is in screen px (the 3D
@@ -7376,16 +6492,18 @@ fn texture_ui(ui: &mut Ui, core: &mut Core) {
                                 if let Some(mesh) = core.mesh.as_mut() {
                                     for dab in &dabs {
                                         let mut dirty = mesh.dirty;
-                                        crate::paint::stamp_2d(
-                                            mesh.active_layer_texture_mut().unwrap(),
-                                            (dab.x, dab.y),
-                                            brush_r_texels,
-                                            &core.brush,
-                                            &mut dirty,
-                                            st.stroke_alpha.as_deref_mut(),
-                                            st.pattern.as_ref(),
-                                            st.island.as_ref(),
-                                        );
+                                        on_paint_target(mesh, paint_mask, |mesh| {
+                                            crate::paint::stamp_2d(
+                                                mesh.active_layer_texture_mut().unwrap(),
+                                                (dab.x, dab.y),
+                                                brush_r_texels,
+                                                &core.brush,
+                                                &mut dirty,
+                                                st.stroke_alpha.as_deref_mut(),
+                                                st.pattern.as_ref(),
+                                                st.island.as_ref(),
+                                            )
+                                        });
                                         mesh.dirty = dirty;
                                     }
                                     painted = !dabs.is_empty();
@@ -7393,6 +6511,9 @@ fn texture_ui(ui: &mut Ui, core: &mut Core) {
                             }
                         }
                         core.brush.kind = prev_kind;
+                        if paint_mask {
+                            core.brush.color = prev_color;
+                        }
                     }
                 }
             }
@@ -7532,14 +6653,6 @@ fn texture_ui(ui: &mut Ui, core: &mut Core) {
         ui.label("This model has no material texture.");
     }
 
-    if let Some(mesh) = core.mesh.as_ref() {
-        ui.label(format!(
-            "{} triangles, {} vertices",
-            mesh.indices.len() / 3,
-            mesh.positions.len()
-        ));
-    }
-
     brush_menu_popup(ui, core);
 }
 
@@ -7554,16 +6667,14 @@ fn layers_ui(ui: &mut Ui, core: &mut Core) {
     };
 
     let len = mesh.layers.len();
-    let active = mesh.active_layer;
-    let res = core.atlas_res;
-    let active_locked = active_layer_locked(mesh);
+    core.layer_thumbs.refresh(ui.ctx(), core.preview_gen, &mesh.layers);
     // A stale rename target (layer removed/reordered underneath it) is dropped.
     if core.renaming.is_some_and(|r| r >= len) {
         core.renaming = None;
         core.rename_grab_focus = false;
     }
 
-    let (i_eye, i_eye_off, i_lock, i_lock_open, i_grip, i_plus, i_copy, i_trash, i_up, i_down) = {
+    let (i_eye, i_eye_off, i_lock, i_lock_open, i_grip) = {
         let s = &core.icons;
         (
             s.eye.clone(),
@@ -7571,203 +6682,10 @@ fn layers_ui(ui: &mut Ui, core: &mut Core) {
             s.lock.clone(),
             s.lock_open.clone(),
             s.grip.clone(),
-            s.plus.clone(),
-            s.copy.clone(),
-            s.trash.clone(),
-            s.arrow_up.clone(),
-            s.arrow_down.clone(),
         )
     };
     let theme = ui.visuals().text_color();
     let dim = ui.visuals().weak_text_color();
-
-    let mut add = false;
-    let mut duplicate = false;
-    let mut delete = false;
-    let mut move_up = false;
-    let mut move_down = false;
-    let mut flip_x = false;
-    let mut flip_y = false;
-    // Toolbar split across two rows so it never wraps on narrow panels:
-    // creation/destruction first, then stack order + flips.
-    ui.horizontal_wrapped(|ui| {
-        add = icon_button(ui, &i_plus, 15.0, true, theme, "Add layer").clicked();
-        duplicate = icon_button(
-            ui,
-            &i_copy,
-            15.0,
-            active < len && !active_locked,
-            if active < len && !active_locked {
-                theme
-            } else {
-                dim
-            },
-            "Duplicate layer",
-        )
-        .clicked();
-        delete = icon_button(
-            ui,
-            &i_trash,
-            15.0,
-            len > 0 && !active_locked,
-            if len > 0 && !active_locked {
-                theme
-            } else {
-                dim
-            },
-            "Delete layer",
-        )
-        .clicked();
-    });
-    ui.horizontal_wrapped(|ui| {
-        move_up = icon_button(
-            ui,
-            &i_up,
-            15.0,
-            active > 0 && !active_locked,
-            if active > 0 && !active_locked {
-                theme
-            } else {
-                dim
-            },
-            "Move layer up",
-        )
-        .clicked();
-        move_down = icon_button(
-            ui,
-            &i_down,
-            15.0,
-            active + 1 < len && !active_locked,
-            if active + 1 < len && !active_locked {
-                theme
-            } else {
-                dim
-            },
-            "Move layer down",
-        )
-        .clicked();
-        ui.separator();
-        let can_flip = active < len && !active_locked;
-        flip_x = ui
-            .add_enabled(can_flip, egui::Button::new("Flip X"))
-            .on_hover_text("Mirror the layer's paint left/right")
-            .clicked();
-        flip_y = ui
-            .add_enabled(can_flip, egui::Button::new("Flip Y"))
-            .on_hover_text("Mirror the layer's paint top/bottom")
-            .clicked();
-    });
-
-    if len > 0 && !active_locked {
-        let active_mode = mesh.layers[mesh.active_layer].blend;
-        let mut new_mode = active_mode;
-        egui::ComboBox::from_id_salt("blend_mode")
-            .selected_text(active_mode.name())
-            .width(ui.available_width())
-            .show_ui(ui, |ui| {
-                for m in crate::io::BlendMode::ALL {
-                    ui.selectable_value(&mut new_mode, m, m.name());
-                }
-            });
-        if new_mode != active_mode {
-            core.history.record(snapshot_of(mesh));
-            mesh.layers[mesh.active_layer].blend = new_mode;
-            core.needs_texture_upload = true;
-            core.needs_material_upload = true;
-            core.preview_gen += 1;
-            core.status = format!("Layer blend: {}", new_mode.name());
-        }
-    } else if active_locked {
-        ui.horizontal(|ui| {
-            ui.label("Blend:");
-            ui.add(
-                egui::Image::new(&i_lock)
-                    .fit_to_exact_size(egui::vec2(14.0, 14.0))
-                    .tint(theme),
-            );
-            ui.label(mesh.layers[mesh.active_layer].blend.short_name())
-                .on_hover_text("Locked layer — unlock to change blending");
-        });
-    }
-    ui.separator();
-
-    if add {
-        core.history.record(snapshot_of(mesh));
-        let (w, h) = mesh
-            .active_layer_texture()
-            .map(|t| (t.width, t.height))
-            .unwrap_or((res, res));
-        mesh.layers.push(crate::io::Layer::blank(
-            format!("Layer {}", len + 1),
-            w,
-            h,
-            [0, 0, 0, 0],
-        ));
-        mesh.active_layer = mesh.layers.len() - 1;
-        core.renaming = None;
-        core.stroke = None;
-        core.stroke_2d = None;
-        core.needs_texture_upload = true;
-        core.needs_material_upload = true;
-        core.preview_gen += 1;
-        core.status = format!("Added layer {}", mesh.layers.len());
-    }
-    if duplicate {
-        if let Some(src) = mesh.layers.get(active) {
-            core.history.record(snapshot_of(mesh));
-            let mut copy = src.clone();
-            copy.name = format!("{} copy", src.name);
-            mesh.layers.insert(active + 1, copy);
-            mesh.active_layer = active + 1;
-            core.renaming = None;
-            core.stroke = None;
-            core.stroke_2d = None;
-            core.needs_texture_upload = true;
-            core.needs_material_upload = true;
-            core.preview_gen += 1;
-            core.status = "Duplicated layer".to_string();
-        }
-    }
-    if delete {
-        core.history.record(snapshot_of(mesh));
-        mesh.layers.remove(active.min(mesh.layers.len() - 1));
-        if mesh.layers.is_empty() {
-            mesh.active_layer = 0;
-        } else {
-            mesh.active_layer = mesh.active_layer.min(mesh.layers.len() - 1);
-        }
-        core.renaming = None;
-        core.stroke = None;
-        core.stroke_2d = None;
-        core.needs_texture_upload = true;
-        core.needs_material_upload = true;
-        core.preview_gen += 1;
-        core.status = "Deleted layer".to_string();
-    }
-    if move_up {
-        core.history.record(snapshot_of(mesh));
-        mesh.layers.swap(active, active - 1);
-        mesh.active_layer = active - 1;
-        core.renaming = None;
-        core.stroke = None;
-        core.stroke_2d = None;
-        core.needs_texture_upload = true;
-        core.needs_material_upload = true;
-        core.preview_gen += 1;
-        core.status = "Layer moved up".to_string();
-    }
-    if move_down {
-        core.history.record(snapshot_of(mesh));
-        mesh.layers.swap(active, active + 1);
-        mesh.active_layer = active + 1;
-        core.renaming = None;
-        core.stroke = None;
-        core.stroke_2d = None;
-        core.needs_texture_upload = true;
-        core.needs_material_upload = true;
-        core.preview_gen += 1;
-        core.status = "Layer moved down".to_string();
-    }
 
     if mesh.layers.is_empty() {
         let pal = UiPalette::of(ui);
@@ -7801,12 +6719,23 @@ fn layers_ui(ui: &mut Ui, core: &mut Core) {
     // DnD source. Locked rows are rendered inert (no handle, no edits).
     let dropped = {
         ui.dnd_drop_zone::<LayerDrag, _>(egui::Frame::NONE, |ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.spacing_mut().item_spacing.y = 2.0;
             for li in (0..mesh.layers.len()).rev() {
-                let (name, visible, locked, opacity) = {
+                let (name, visible, locked, opacity, blend, is_decal, is_material) = {
                     let l = &mesh.layers[li];
-                    (l.name.clone(), l.visible, l.locked, l.opacity)
+                    (
+                        l.name.clone(),
+                        l.visible,
+                        l.locked,
+                        l.opacity,
+                        l.blend,
+                        l.decal.is_some(),
+                        l.pattern.is_some(),
+                    )
                 };
+                // (has mask, mask enabled)
+                let mask_state = mesh.layers[li].mask.as_ref().map(|_| mesh.layers[li].mask_enabled);
+                let mut mask_clicked = false;
                 let is_active = li == mesh.active_layer;
                 let is_renaming = core.renaming == Some(li);
                 let grab = core.rename_grab_focus && is_renaming;
@@ -7822,14 +6751,10 @@ fn layers_ui(ui: &mut Ui, core: &mut Core) {
                 let mut start_rename = false;
                 let mut commit_rename = false;
                 let mut cancel_rename = false;
-                let mut op = opacity;
-                let mut op_changed = false;
-                let mut op_drag = false;
 
                 // Blender-style card container
                 let pal = UiPalette::of(ui);
                 let is_being_dragged = drag_from == Some(li);
-                let card_corner = egui::CornerRadius::same(RADIUS_CHIP);
                 let card_bg = if is_being_dragged {
                     // Origin slot looks vacated / ghosted
                     egui::Color32::from_rgba_unmultiplied(
@@ -7841,7 +6766,7 @@ fn layers_ui(ui: &mut Ui, core: &mut Core) {
                 } else if is_active {
                     pal.card_active
                 } else {
-                    pal.card
+                    pal.panel
                 };
                 let card_stroke = if is_being_dragged {
                     egui::Stroke::new(
@@ -7853,129 +6778,227 @@ fn layers_ui(ui: &mut Ui, core: &mut Core) {
                             120,
                         ),
                     )
-                } else if is_active {
-                    egui::Stroke::new(1.0, pal.card_border_active)
                 } else {
-                    egui::Stroke::new(1.0, pal.card_border)
+                    egui::Stroke::NONE
                 };
 
+                let row_id = Id::new(("pixforge_layer_row_hover", li));
+                let row_hot = ui.data(|d| d.get_temp::<bool>(row_id).unwrap_or(false));
+                let card_bg = if !is_being_dragged && !is_active && row_hot {
+                    pal.panel_header_hover
+                } else {
+                    card_bg
+                };
                 let card_resp = egui::Frame::NONE
                     .fill(card_bg)
                     .stroke(card_stroke)
-                    .corner_radius(card_corner)
-                    .inner_margin(egui::Margin::symmetric(6, 6))
+                    .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
+                    .inner_margin(egui::Margin { left: 4, right: 6, top: 4, bottom: 4 })
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 5.0;
+                            ui.set_min_height(36.0);
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            // Grip: faint until the row is hovered.
                             if !locked {
                                 ui.dnd_drag_source(
                                     Id::new(("pixforge_layer_row", li)),
                                     LayerDrag { from: li },
                                     |ui| {
                                         let img = egui::Image::new(&i_grip)
-                                            .fit_to_exact_size(egui::vec2(14.0, 14.0))
-                                            .tint(if is_active { ACCENT } else { dim });
+                                            .fit_to_exact_size(egui::vec2(12.0, 14.0))
+                                            .tint(if row_hot { dim } else { pal.card_border });
                                         let resp =
                                             ui.add(img).on_hover_cursor(egui::CursorIcon::Grab);
                                         resp.on_hover_text("Drag to reorder");
                                     },
                                 );
                             } else {
-                                ui.add_space(14.0);
+                                ui.add_space(12.0);
                             }
 
-                            toggled = icon_button(
-                                ui,
-                                if visible { &i_eye } else { &i_eye_off },
-                                15.0,
-                                true,
-                                if visible { theme } else { dim },
-                                if visible { "Hide layer" } else { "Show layer" },
-                            )
-                            .clicked();
-
-                            lock_toggled = icon_button(
-                                ui,
-                                if locked { &i_lock } else { &i_lock_open },
-                                15.0,
-                                true,
-                                if locked { ACCENT } else { dim },
-                                if locked {
-                                    "Lock layer — protects it from paint, fill and property edits"
-                                } else {
-                                    "Lock layer"
-                                },
-                            )
-                            .clicked();
-
-                            if is_renaming {
-                                let r = ui.add(
-                                    egui::TextEdit::singleline(&mut local_buf)
-                                        .desired_width(95.0)
-                                        .clip_text(true),
+                            // Thumbnail of the layer's paint.
+                            let (thumb_rect, thumb_resp) = ui.allocate_exact_size(
+                                egui::vec2(36.0, 36.0),
+                                egui::Sense::click(),
+                            );
+                            thumbs::draw(
+                                ui.painter(),
+                                thumb_rect,
+                                core.layer_thumbs.paint(li),
+                                pal.dark,
+                            );
+                            if is_active && !core.edit_mask {
+                                ui.painter().rect_stroke(
+                                    thumb_rect.expand(1.5),
+                                    5.0,
+                                    egui::Stroke::new(1.5, ACCENT),
+                                    egui::StrokeKind::Outside,
                                 );
-                                if grab {
-                                    r.request_focus();
+                            }
+                            if !visible {
+                                ui.painter().rect_filled(
+                                    thumb_rect,
+                                    4.0,
+                                    egui::Color32::from_black_alpha(140),
+                                );
+                            }
+                            if thumb_resp.clicked() {
+                                selected = true;
+                            }
+
+                            // Mask thumbnail, linked to the paint like a chain.
+                            if let Some(mask_on) = mask_state {
+                                let (r, resp) = ui.allocate_exact_size(
+                                    egui::vec2(36.0, 36.0),
+                                    egui::Sense::click(),
+                                );
+                                thumbs::draw(ui.painter(), r, core.layer_thumbs.mask(li), pal.dark);
+                                if is_active && core.edit_mask {
+                                    ui.painter().rect_stroke(
+                                        r.expand(1.5),
+                                        5.0,
+                                        egui::Stroke::new(1.5, ACCENT),
+                                        egui::StrokeKind::Outside,
+                                    );
                                 }
-                                if r.changed() {
-                                    core.rename_buf = local_buf.clone();
+                                if !mask_on {
+                                    ui.painter().line_segment(
+                                        [r.left_bottom() + egui::vec2(4.0, -4.0), r.right_top() + egui::vec2(-4.0, 4.0)],
+                                        egui::Stroke::new(2.0, pal.warn),
+                                    );
                                 }
-                                if r.lost_focus() {
-                                    commit_rename = true;
-                                }
-                                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                                    cancel_rename = true;
-                                }
-                            } else {
-                                let name_label = egui::RichText::new(&name)
-                                    .color(if is_active {
-                                        ACCENT
-                                    } else if visible {
-                                        theme
+                                if resp
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text(if mask_on {
+                                        "Mask: click to paint on it"
                                     } else {
-                                        dim
+                                        "Mask (bypassed): click to paint on it"
                                     })
-                                    .strong();
-                                let r = ui
-                                    .add(
-                                        egui::Label::new(name_label)
+                                    .clicked()
+                                {
+                                    mask_clicked = true;
+                                }
+                            }
+
+                            // Name over a quiet line saying what this layer is.
+                            let mut parts: Vec<String> = Vec::new();
+                            if is_decal {
+                                parts.push("Sticker".to_string());
+                            }
+                            if is_material {
+                                parts.push("Material".to_string());
+                            } else if mask_state.is_some() {
+                                parts.push(if core.edit_mask && is_active {
+                                    "Painting mask".to_string()
+                                } else {
+                                    "Masked".to_string()
+                                });
+                            }
+                            parts.push(blend.name().to_string());
+                            parts.push(format!("{:.0}%", opacity * 100.0));
+                            let sub = parts.join("  ");
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.add_space(2.0);
+                                let text_w = (ui.available_width() - 48.0).max(40.0);
+                                if is_renaming {
+                                    let r = ui.add(
+                                        crate::ui_kit::text_line(&mut local_buf)
+                                            .desired_width(text_w)
+                                            .clip_text(true),
+                                    );
+                                    if grab {
+                                        r.request_focus();
+                                    }
+                                    if r.changed() {
+                                        core.rename_buf = local_buf.clone();
+                                    }
+                                    if r.lost_focus() {
+                                        commit_rename = true;
+                                    }
+                                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                        cancel_rename = true;
+                                    }
+                                } else {
+                                    let name_label = egui::RichText::new(&name)
+                                        .size(12.5)
+                                        .color(if !visible {
+                                            dim
+                                        } else {
+                                            pal.chrome_text
+                                        });
+                                    ui.set_max_width(text_w);
+                                    let r = ui
+                                        .add(
+                                            egui::Label::new(name_label)
+                                                .sense(egui::Sense::click())
+                                                .truncate(),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if r.clicked() {
+                                        selected = true;
+                                    }
+                                    if r.double_clicked() {
+                                        start_rename = true;
+                                    }
+                                    r.on_hover_text("Click to select, double-click to rename");
+                                    if ui
+                                        .add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&sub)
+                                                    .size(11.0)
+                                                    .color(pal.chrome_text_weak),
+                                            )
                                             .sense(egui::Sense::click())
                                             .truncate(),
-                                    )
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                if r.clicked() {
-                                    selected = true;
+                                        )
+                                        .clicked()
+                                    {
+                                        selected = true;
+                                    }
                                 }
-                                if r.double_clicked() {
-                                    start_rename = true;
-                                }
-                                r.on_hover_text("Click to select • Double-click to rename");
-                            }
+                            });
 
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    // Opacity percentage badge shown to the right of the slider
-                                    let pct_text =
-                                        egui::RichText::new(format!("{:.0}%", op * 100.0))
-                                            .size(10.0)
-                                            .color(if locked {
-                                                ui.visuals().weak_text_color()
+                                    ui.spacing_mut().item_spacing.x = 2.0;
+                                    // Lock shows when locked, or on hover.
+                                    if locked || row_hot {
+                                        lock_toggled = icon_button(
+                                            ui,
+                                            if locked { &i_lock } else { &i_lock_open },
+                                            15.0,
+                                            true,
+                                            if locked { ACCENT } else { dim },
+                                            if locked {
+                                                "Unlock layer"
                                             } else {
-                                                pal.chrome_text
-                                            });
-                                    ui.label(pct_text);
-                                    let sr = ui.add_enabled(
-                                        !locked,
-                                        egui::Slider::new(&mut op, 0.0..=1.0).show_value(false),
-                                    );
-                                    op_changed = sr.changed();
-                                    op_drag = sr.drag_started();
-                                    sr.on_hover_text(format!("Opacity: {:.0}%", op * 100.0));
+                                                "Lock layer: protects it from paint, fill and property edits"
+                                            },
+                                        )
+                                        .clicked();
+                                    } else {
+                                        ui.add_space(25.0);
+                                    }
+                                    toggled = icon_button(
+                                        ui,
+                                        if visible { &i_eye } else { &i_eye_off },
+                                        15.0,
+                                        true,
+                                        if visible { theme } else { dim },
+                                        if visible { "Hide layer" } else { "Show layer" },
+                                    )
+                                    .clicked();
                                 },
                             );
                         });
                     });
+                let hot_now = ui.rect_contains_pointer(card_resp.response.rect);
+                if hot_now != row_hot {
+                    ui.data_mut(|d| d.insert_temp(row_id, hot_now));
+                    ui.ctx().request_repaint();
+                }
 
                 let card_rect = card_resp.response.rect;
                 if ui.rect_contains_pointer(card_rect) {
@@ -7985,19 +7008,10 @@ fn layers_ui(ui: &mut Ui, core: &mut Core) {
                 // Draw active layer left amber accent stripe (Blender Outliner style)
                 if is_active {
                     let stripe_rect = egui::Rect::from_min_max(
-                        card_rect.left_top(),
-                        egui::pos2(card_rect.left() + 3.0, card_rect.bottom()),
+                        egui::pos2(card_rect.left(), card_rect.top() + 8.0),
+                        egui::pos2(card_rect.left() + 2.5, card_rect.bottom() - 8.0),
                     );
-                    ui.painter().rect_filled(
-                        stripe_rect,
-                        egui::CornerRadius {
-                            nw: RADIUS_CHIP,
-                            sw: RADIUS_CHIP,
-                            ne: 0,
-                            se: 0,
-                        },
-                        ACCENT,
-                    );
+                    ui.painter().rect_filled(stripe_rect, 1.5, ACCENT);
                 }
 
                 // Drag-and-drop indicator & target detection
@@ -8047,9 +7061,26 @@ fn layers_ui(ui: &mut Ui, core: &mut Core) {
                         "Layer unlocked".to_string()
                     };
                 }
+                if mask_clicked {
+                    mesh.active_layer = li;
+                    core.edit_mask = true;
+                    core.status = format!("Painting the mask of {}", mesh.layers[li].name);
+                }
                 if selected {
                     mesh.active_layer = li;
+                    // Picking a layer by name targets its paint; the mask chip
+                    // targets the mask. A material layer is painted through
+                    // its mask, and selecting it picks its material.
                     let l = &mesh.layers[li];
+                    let mat = l
+                        .pattern
+                        .as_ref()
+                        .and_then(|p| crate::materials::find(&p.material));
+                    core.edit_mask = mat.is_some() && l.mask.is_some();
+                    core.paint_material = mat.map(|m| m.name);
+                    if let Some(p) = l.pattern.as_ref().filter(|_| mat.is_some()) {
+                        core.material_scale = p.scale;
+                    }
                     core.status = format!(
                         "Editing {} ({})",
                         l.name,
@@ -8076,13 +7107,6 @@ fn layers_ui(ui: &mut Ui, core: &mut Core) {
                         mesh.layers[li].name = local_buf;
                         core.status = format!("Renamed layer to {}", mesh.layers[li].name);
                     }
-                }
-                if op_drag {
-                    core.history.record(snapshot_of(mesh));
-                }
-                if op_changed {
-                    mesh.layers[li].opacity = op;
-                    needs_refresh = true;
                 }
                 if is_renaming {
                     core.rename_grab_focus = false;
@@ -8210,19 +7234,6 @@ fn layers_ui(ui: &mut Ui, core: &mut Core) {
         ui.ctx().request_repaint();
     }
 
-    // Flip X/Y mirror the active layer's painted texture in place. Each flip
-    // records an undo snapshot and re-uploads the changed atlas.
-    if flip_x || flip_y {
-        core.history.record(snapshot_of(mesh));
-        crate::io::flip_texture(&mut mesh.layers[active].texture, flip_x, flip_y);
-        core.needs_texture_upload = true;
-        core.preview_gen += 1;
-        core.status = match (flip_x, flip_y) {
-            (true, true) => "Flipped layer horizontally & vertically".to_string(),
-            (true, false) => "Flipped layer horizontally".to_string(),
-            _ => "Flipped layer vertically".to_string(),
-        };
-    }
 }
 
 fn draw_checkerboard(ui: &Ui, rect: egui::Rect, clip: egui::Rect) {
@@ -8249,6 +7260,35 @@ fn draw_checkerboard(ui: &Ui, rect: egui::Rect, clip: egui::Rect) {
         }
         row += 1;
         y += square;
+    }
+}
+
+/// Texel grid over the 2D canvas, faded in from 800% zoom so it never turns
+/// the image into a moiré of lines. Only the visible lines are drawn.
+fn draw_pixel_grid(p: &egui::Painter, img: egui::Rect, tw: u32, th: u32, zoom: f32, dark: bool) {
+    const MIN_ZOOM: f32 = 8.0;
+    if zoom < MIN_ZOOM || tw == 0 || th == 0 {
+        return;
+    }
+    let fade = ((zoom - MIN_ZOOM) / MIN_ZOOM).clamp(0.0, 1.0);
+    let base = if dark { 255 } else { 0 };
+    let col = egui::Color32::from_rgba_unmultiplied(base, base, base, (18.0 + 30.0 * fade) as u8);
+    let stroke = egui::Stroke::new(1.0, col);
+    let vis = img.intersect(p.clip_rect());
+    if !vis.is_positive() {
+        return;
+    }
+    let x0 = (((vis.left() - img.left()) / zoom).floor() as u32).min(tw);
+    let x1 = (((vis.right() - img.left()) / zoom).ceil() as u32).min(tw);
+    for x in x0.max(1)..x1 {
+        let sx = img.left() + x as f32 * zoom;
+        p.vline(sx, vis.y_range(), stroke);
+    }
+    let y0 = (((vis.top() - img.top()) / zoom).floor() as u32).min(th);
+    let y1 = (((vis.bottom() - img.top()) / zoom).ceil() as u32).min(th);
+    for y in y0.max(1)..y1 {
+        let sy = img.top() + y as f32 * zoom;
+        p.hline(vis.x_range(), sy, stroke);
     }
 }
 
@@ -8283,6 +7323,7 @@ fn draw_uv_overlay(ui: &mut Ui, rect: egui::Rect, clip: egui::Rect, core: &Core)
     };
 
     let painter = ui.painter_at(clip);
+    uvfix::paint_overlaps(&painter, core, to_pos);
     let pal = UiPalette::of(ui);
     let (boundary_col, interior_col) = if pal.dark {
         (
@@ -8343,7 +7384,7 @@ mod tests {
         assert_eq!(sc.get(ShortcutAction::Undo).label(), "A");
         assert!(!sc.get(ShortcutAction::ToggleOverlayBar).is_bound());
         // …and actions the map never mentioned get their default bindings.
-        assert_eq!(sc.get(ShortcutAction::OpenModel).label(), "Ctrl+O");
+        assert_eq!(sc.get(ShortcutAction::OpenModel).label(), "Ctrl O");
         assert_eq!(sc.get(ShortcutAction::SelectBrush).label(), "B");
         // An unknown action id is skipped, not fatal.
         let mut w2 = Vec::new();
@@ -8354,6 +7395,23 @@ mod tests {
         map2.end().unwrap();
         let sc2: Shortcuts = rmp_serde::from_slice(&w2).unwrap();
         assert_eq!(sc2, Shortcuts::default());
+    }
+
+    #[test]
+    fn new_panels_dock_behind_layers() {
+        let dock = default_dock();
+        let (node, tab) = dock.find_main_surface_tab(&Panel::SmartMaterials).unwrap();
+        let egui_dock::Node::Leaf(leaf) = &dock.main_surface()[node] else {
+            panic!("not a leaf");
+        };
+        assert!(leaf.tabs.contains(&Panel::Layers));
+        assert_ne!(leaf.active, tab, "the new tab must not cover Layers");
+        assert_eq!(
+            dock.iter_all_tabs()
+                .filter(|(_, t)| **t == Panel::SmartMaterials)
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -8405,6 +7463,15 @@ mod tests {
                 radius: 4.25,
                 ortho: false,
             }),
+            layout: LayoutMemory {
+                workspace: Workspace::Split,
+                side_tab: SideTab::Color,
+                shelf_open: false,
+            },
+            secondary_color: Some([1, 2, 3, 255]),
+            brush_entry: Some(("Wood".into(), "Grain".into())),
+            show_pixel_grid: Some(false),
+            clip_2d_to_island: None,
         };
 
         let bytes = rmp_serde::to_vec(&mem).expect("serialize");
@@ -8433,6 +7500,11 @@ mod tests {
         assert_eq!(back.camera.unwrap().radius, 4.25);
         assert_eq!(back.theme, 2);
         assert_eq!(back.shortcuts, mem.shortcuts);
+        assert_eq!(back.layout.workspace, Workspace::Split);
+        assert_eq!(back.layout.side_tab, SideTab::Color);
+        assert!(!back.layout.shelf_open);
+        assert_eq!(back.secondary_color, Some([1, 2, 3, 255]));
+        assert_eq!(back.brush_entry, Some(("Wood".into(), "Grain".into())));
         assert!(back
             .shortcuts
             .get(ShortcutAction::Undo)
@@ -8458,6 +7530,10 @@ mod tests {
         LayerStackSnapshot {
             active_layer: 0,
             layers: vec![LayerSnapshot {
+                mask: None,
+                mask_enabled: true,
+                decal: None,
+                pattern: None,
                 name: "Layer 1".to_string(),
                 visible: true,
                 locked: false,
@@ -8567,6 +7643,10 @@ mod tests {
             .layers
             .iter()
             .map(|l| crate::io::Layer {
+                mask: None,
+                mask_enabled: true,
+                decal: None,
+                pattern: None,
                 name: l.name.clone(),
                 visible: l.visible,
                 locked: l.locked,
@@ -8648,6 +7728,48 @@ mod tests {
         h.clear();
         assert!(!h.can_undo());
         assert!(!h.can_redo());
+    }
+
+    #[test]
+    fn mirrored_rays_reflect_across_the_center() {
+        use glam::Vec3;
+        let c = Vec3::new(1.0, 2.0, 3.0);
+        let (o, d) = (Vec3::new(4.0, 2.5, 5.0), Vec3::new(-1.0, 0.0, 0.2));
+        assert!(mirrored_rays([false; 3], c, o, d).is_empty());
+        let x = mirrored_rays([true, false, false], c, o, d);
+        assert_eq!(x, vec![(Vec3::new(-2.0, 2.5, 5.0), Vec3::new(1.0, 0.0, 0.2))]);
+        assert_eq!(mirrored_rays([true, true, false], c, o, d).len(), 3);
+        let all = mirrored_rays([true; 3], c, o, d);
+        assert_eq!(all.len(), 7);
+        // Every image is distinct and keeps its distance to the centre.
+        for (i, (mo, md)) in all.iter().enumerate() {
+            assert!(((*mo - c).length() - (o - c).length()).abs() < 1e-5);
+            assert!((md.length() - d.length()).abs() < 1e-6);
+            assert!(all[i + 1..].iter().all(|(oo, _)| oo != mo));
+        }
+    }
+
+    #[test]
+    fn paint_target_edits_the_mask_and_swaps_back() {
+        let mut mesh = MeshData {
+            layers: vec![crate::io::Layer::blank("l", 2, 2, [9, 9, 9, 255])],
+            ..Default::default()
+        };
+        let paint = mesh.layers[0].texture.clone();
+        // No mask: the call edits the paint even when the mask is asked for.
+        on_paint_target(&mut mesh, true, |m| m.layers[0].texture.rgba[0] = 1);
+        assert_eq!(mesh.layers[0].texture.rgba[0], 1);
+        mesh.layers[0].texture = paint.clone();
+        mesh.layers[0].add_mask(crate::io::MaskFill::Hide);
+        on_paint_target(&mut mesh, true, |m| {
+            m.active_layer_texture_mut().unwrap().rgba[3] = 255;
+        });
+        assert_eq!(mesh.layers[0].texture, paint, "paint untouched");
+        let mask = mesh.layers[0].mask.as_ref().unwrap();
+        assert_eq!(mask.rgba[3], 255, "first mask texel revealed");
+        assert_eq!(mask.rgba[7], 0);
+        on_paint_target(&mut mesh, false, |m| m.layers[0].texture.rgba[0] = 7);
+        assert_eq!(mesh.layers[0].texture.rgba[0], 7);
     }
 
     #[test]

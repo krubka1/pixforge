@@ -348,8 +348,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     // The albedo atlas (from PNG) is sRGB-encoded; decode to linear before
     // lighting. Alpha (texel.a) drives the erased/transparent regions.
-    let texel = textureSample(base_tex, base_sampler, p_uv);
-    let a = texel.a;
+    // The atlas holds premultiplied colour (so filtering never blends an
+    // empty texel's colour into paint); divide the coverage back out.
+    let texel_pm = textureSample(base_tex, base_sampler, p_uv);
+    let a = texel_pm.a;
+    let texel = vec4<f32>(texel_pm.rgb / max(a, 1e-4), a);
 
     // The render is split into two draws. The opaque pass emits only texels
     // with alpha ~ 1, writing depth — so a translucent texel never writes depth
@@ -390,7 +393,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let f0 = mix(vec3<f32>(ior_f0 * ior_f0), albedo, metallic);
     let clearcoat = h_p.b;
     let cc_rough = clamp(ext.r, 0.03, 1.0);
-    let ecolor = ext.gba;
 
     // ------- Direct sun (GGX metallic-roughness) -------
     let l = normalize(uniforms.sun.xyz);
@@ -485,10 +487,10 @@ let amb = env_diff * ao * uniforms.env.x + env_spec * uniforms.env.x;
     let radi = (direct + amb) * (1.0 - cem) + coat * cem;
 
     let lit = aces(radi * coverage * uniforms.env.y);
-    // Emission: the tinted colour (extras GBA) modulated by the white emissive
-    // intensity, attenuated by the clearcoat Fresnel reflection of the coat.
+    // Emission: the painted colour glows, scaled by the emissive intensity
+    // and attenuated by the clearcoat Fresnel reflection of the coat.
     var out = clamp(
-        lit + mix(albedo, ecolor, saturate(emiss)) * emiss * (1.0 - cem),
+        lit + albedo * emiss * (1.0 - cem),
         vec3<f32>(0.0),
         vec3<f32>(1.0),
     );
@@ -549,6 +551,14 @@ fn bg_vs(@builtin(vertex_index) vi: u32) -> BgVsOut {
 
 @fragment
 fn bg_fs(in: BgVsOut) -> @location(0) vec4<f32> {
+    // Neutral backdrop (env_rot.y == 0): a soft vertical grey gradient,
+    // lighter at the top. The sky / HDRI still lights the model; it is only
+    // hidden as the background.
+    if (uniforms.env_rot.y < 0.5) {
+        let t = clamp(in.uv.y, 0.0, 1.0);
+        let g = mix(0.135, 0.205, t);
+        return vec4<f32>(g, g, g + 0.006, 1.0);
+    }
     // The far-plane clip position; un-project to a world point. Perspective
     // subtracts the eye for its view ray; orthographic rays are parallel, so
     // the view uses the bound constant forward direction.
@@ -621,18 +631,24 @@ fn overlay_fs(in: VsOverlayOut) -> @location(0) vec4<f32> {
         tv = dot(rel, sv);
     }
     var coverage = 0.0;
+    // 0 at the footprint centre, 1 on its outline (geometric shapes only):
+    // drives the thin edge line drawn around the colour preview.
+    var edge_t = 0.0;
     if (shape == 0u) {
         // Round: same "within a sphere of radius r" test as the stamp's
         // footprint (3D distance, not just the tangent plane).
         let d = length(rel);
         if (d <= r) { coverage = 1.0; }
+        edge_t = d / r;
     } else if (shape == 1u) {
         // Square: axis-aligned in the brush-local tangent plane.
         if (abs(tu) <= r && abs(tv) <= r) { coverage = 1.0; }
+        edge_t = max(abs(tu), abs(tv)) / r;
     } else if (shape == 2u) {
         // Diamond.
         let m = abs(tu) + abs(tv);
         if (m <= r) { coverage = 1.0; }
+        edge_t = m / r;
     } else if (shape == 3u) {
         // Texture: the sprite's alpha is the coverage, resolved exactly like
         // the stamp. With the anchored-pattern frame set (overlay_anchor_u.w
@@ -667,6 +683,13 @@ fn overlay_fs(in: VsOverlayOut) -> @location(0) vec4<f32> {
                 bx = dot(ad, uniforms.overlay_anchor_u.xyz) * scale;
                 by = dot(ad, uniforms.overlay_anchor_v.xyz) * scale;
             }
+        } else if (uniforms.overlay_anchor_v.w >= 0.5) {
+            // Rubber-stamp dab with its continuous phase field uploaded; the
+            // phase under the cursor (in overlay_anchor.xy) is the origin: the same
+            // unfolded field the stamp reads, so the sprite flows over face
+            // edges exactly like the painted dab.
+            bx = in.phase.x - uniforms.overlay_anchor.x;
+            by = in.phase.y - uniforms.overlay_anchor.y;
         } else {
             // Plain rubber-stamp texture dab: read the sprite in the same
             // world-stable surface frame the stamp's per-triangle pass uses —
@@ -733,21 +756,22 @@ fn overlay_fs(in: VsOverlayOut) -> @location(0) vec4<f32> {
     if (coverage <= 0.003) {
         discard;
     }
-    // Two-pass dark+emissive overlay: the dark scrim pass (mode 1) darkens the
-    // surface so the footprint reads in daylight; the emissive glow pass
-    // (mode 2) adds a bright coloured tint visible in dark scenes.  Together
-    // they give the cursor a distinctive "dark+emissive" look on any material.
+    // The cursor previews what lands on the surface: the paint colour itself
+    // (source-over, mode 1 pass; the pipeline blends SrcAlpha /
+    // OneMinusSrcAlpha), framed by a thin outline in black or white —
+    // whichever contrasts with that colour — so the footprint stays readable
+    // on any surface, including one already painted the same colour.
+    // `overlay_color.a` is the outline width as a fraction of the radius
+    // (about 1.5 screen pixels). The additive pass (mode 2) adds nothing: a
+    // boosted glow would show a lighter colour than the one being painted.
     if (mode == 1u) {
-        // Dark scrim: black tint, source-over blended (the pipeline is set to
-        // SrcAlpha / OneMinusSrcAlpha). Alpha controls how strongly the scrim
-        // darkens the underlying surface.
-        return vec4<f32>(0.0, 0.0, 0.0, 0.45 * coverage);
-    } else if (mode == 2u) {
-        // Emissive glow: brush colour boosted, additive blend (the pipeline
-        // uses SrcAlpha / One so the output brightens the surface directly).
-        let c = uniforms.overlay_color.rgb * 1.8;
-        return vec4<f32>(c, 0.4 * coverage);
+        let c = uniforms.overlay_color.rgb;
+        if (shape != 3u && edge_t > 1.0 - uniforms.overlay_color.a) {
+            let lum = dot(c, vec3<f32>(0.299, 0.587, 0.114));
+            let rim = select(vec3<f32>(1.0), vec3<f32>(0.0), lum > 0.6);
+            return vec4<f32>(rim, 0.9);
+        }
+        return vec4<f32>(c, 0.55 * coverage);
     }
-    // Fallback (should not be reached with the two-pass draw).
     return vec4<f32>(0.0, 0.0, 0.0, 0.0);
 }

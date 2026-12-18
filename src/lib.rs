@@ -5,14 +5,22 @@
 //! that warning useful.
 
 mod app;
+mod bake;
 mod brush;
 mod brushes;
+mod decal;
+mod export;
 mod io;
+mod livelink;
+mod materials;
 mod paint;
 mod palette;
 mod project;
 mod recovery;
 mod render;
+mod smart;
+mod uv;
+mod ui_kit;
 
 pub use app::PixForgeApp;
 pub use brushes::generate_ship_pack;
@@ -35,6 +43,18 @@ pub mod fuzz {
 
     pub fn gltf(data: &[u8]) {
         if let LoadedModel::Mesh(mesh) = crate::io::load_gltf_slice(data) {
+            exercise(&mesh);
+        }
+    }
+
+    /// One Blender live-link message: first byte is the frame kind.
+    pub fn livelink(data: &[u8]) {
+        let Some((&kind, payload)) = data.split_first() else {
+            return;
+        };
+        if let Ok(Some(crate::livelink::Incoming::Mesh { mesh, .. })) =
+            crate::livelink::parse_message(kind, payload)
+        {
             exercise(&mesh);
         }
     }

@@ -138,6 +138,8 @@ impl<'a> SpriteStamp<'a> {
             sr,
             flip_x: self.flip_x,
             flip_y: self.flip_y,
+            mips: None,
+            texel: 0.0,
         }
     }
 }
@@ -167,6 +169,101 @@ pub struct SpritePlan<'a> {
     sr: f32,
     flip_x: bool,
     flip_y: bool,
+    /// Prefiltered alpha pyramid and the size of the destination texel in
+    /// plane units. When a texel covers more than one sprite pixel the
+    /// sprite is read from the matching pyramid level (trilinear between
+    /// levels) instead of point-sampled, so a pattern finer than the texture
+    /// averages out rather than painting moiré into it.
+    mips: Option<&'a SpriteMips>,
+    texel: f32,
+}
+
+/// Box-filtered alpha pyramid of a brush sprite (level 0 = full size).
+#[derive(Debug)]
+pub struct SpriteMips {
+    levels: Vec<(u32, u32, Vec<u8>)>,
+}
+
+impl SpriteMips {
+    pub fn new(sprite: &TextureData) -> SpriteMips {
+        let (mut w, mut h) = (sprite.width.max(1), sprite.height.max(1));
+        let base: Vec<u8> = (0..(w * h) as usize)
+            .map(|i| sprite.rgba.get(i * 4 + 3).copied().unwrap_or(0))
+            .collect();
+        let mut levels = vec![(w, h, base)];
+        while w > 1 || h > 1 {
+            let (dw, dh) = ((w / 2).max(1), (h / 2).max(1));
+            let src = &levels.last().expect("non-empty").2;
+            let mut dst = vec![0u8; (dw * dh) as usize];
+            for y in 0..dh {
+                for x in 0..dw {
+                    let mut s = 0u32;
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        let (sx, sy) = ((x * 2 + dx).min(w - 1), (y * 2 + dy).min(h - 1));
+                        s += src[(sy * w + sx) as usize] as u32;
+                    }
+                    dst[(y * dw + x) as usize] = ((s + 2) / 4) as u8;
+                }
+            }
+            levels.push((dw, dh, dst));
+            (w, h) = (dw, dh);
+        }
+        SpriteMips { levels }
+    }
+
+    /// Nearest read of level `l` at UV `(u, v)` in `0..1`.
+    #[inline]
+    fn at(&self, l: usize, u: f32, v: f32) -> f32 {
+        let (w, h, px) = &self.levels[l.min(self.levels.len() - 1)];
+        let sx = ((u * *w as f32).floor() as u32).min(w - 1);
+        let sy = ((v * *h as f32).floor() as u32).min(h - 1);
+        px[(sy * w + sx) as usize] as f32 / 255.0
+    }
+}
+
+/// A content key for a sprite that is cheap to ask for every frame and every
+/// dab. The full hash runs once per image buffer: the result is remembered
+/// against the buffer's address and size plus a strided sample of its bytes
+/// (so a new image that happens to reuse the old allocation still misses).
+pub fn sprite_key(sprite: &TextureData) -> u64 {
+    use std::sync::Mutex;
+    type Ident = (usize, usize, u32, u32, u64);
+    static MEMO: Mutex<Vec<(Ident, u64)>> = Mutex::new(Vec::new());
+    let bytes = &sprite.rgba;
+    let mut sample = 0xcbf2_9ce4_8422_2325u64;
+    let step = (bytes.len() / 64).max(1);
+    for &b in bytes.iter().step_by(step) {
+        sample = (sample ^ b as u64).wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    let ident = (bytes.as_ptr() as usize, bytes.len(), sprite.width, sprite.height, sample);
+    let mut memo = MEMO.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, k)) = memo.iter().find(|(i, _)| *i == ident) {
+        return *k;
+    }
+    let k = crate::app::sprite_content_hash(sprite);
+    memo.push((ident, k));
+    if memo.len() > 16 {
+        memo.remove(0);
+    }
+    k
+}
+
+/// `SpriteMips` for `sprite`, built once and reused while the same image is
+/// in use (cached on a hash of its pixels).
+pub fn sprite_mips(sprite: &TextureData) -> std::sync::Arc<SpriteMips> {
+    use std::sync::{Arc, Mutex};
+    static CACHE: Mutex<Vec<(u64, Arc<SpriteMips>)>> = Mutex::new(Vec::new());
+    let key = sprite_key(sprite);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, m)) = cache.iter().find(|(k, _)| *k == key) {
+        return m.clone();
+    }
+    let m = Arc::new(SpriteMips::new(sprite));
+    cache.push((key, m.clone()));
+    if cache.len() > 8 {
+        cache.remove(0);
+    }
+    m
 }
 
 impl<'a> SpritePlan<'a> {
@@ -198,11 +295,24 @@ impl<'a> SpritePlan<'a> {
                 v = v.rem_euclid(1.0);
             }
         }
-        let (sx, sy) = (
-            ((u * self.sw as f32).floor() as u32).min(self.sw - 1),
-            ((v * self.sh as f32).floor() as u32).min(self.sh - 1),
-        );
-        let a = self.sprite.rgba[((sy * self.sw + sx) as usize) * 4 + 3] as f32 / 255.0;
+        // Sprite pixels covered by one destination texel.
+        let footprint_px = self.texel * self.sw as f32 / self.ww.max(1e-12);
+        let a = match self.mips {
+            Some(m) if footprint_px > 1.0 => {
+                let lod = footprint_px.log2();
+                let l0 = lod.floor();
+                let t = lod - l0;
+                let l0 = l0 as usize;
+                m.at(l0, u, v) * (1.0 - t) + m.at(l0 + 1, u, v) * t
+            }
+            _ => {
+                let (sx, sy) = (
+                    ((u * self.sw as f32).floor() as u32).min(self.sw - 1),
+                    ((v * self.sh as f32).floor() as u32).min(self.sh - 1),
+                );
+                self.sprite.rgba[((sy * self.sw + sx) as usize) * 4 + 3] as f32 / 255.0
+            }
+        };
         if a <= 0.0 {
             None
         } else {
@@ -443,7 +553,14 @@ impl<'a> Footprint<'a> {
             Footprint::Square { half } => half * std::f32::consts::SQRT_2,
             Footprint::Diamond { half } => *half,
             Footprint::Rect { half_w, half_h } => (half_w * half_w + half_h * half_h).sqrt(),
-            Footprint::Sprite { radius, .. } => *radius,
+            // A sprite fills its own box (2r on the long side): the corners
+            // lie at half the box diagonal, whatever the rotation. Pattern
+            // windows reach as far as their window shape does.
+            Footprint::Sprite { plan, radius, window } => match window {
+                Window::SpriteBounds => 0.5 * (plan.ww * plan.ww + plan.wh * plan.wh).sqrt(),
+                Window::Square => radius * std::f32::consts::SQRT_2,
+                Window::Round | Window::Diamond => *radius,
+            },
         }
     }
 
@@ -501,6 +618,34 @@ impl<'a> Footprint<'a> {
         }
     }
 
+    /// The same footprint, reading its sprite prefiltered for destination
+    /// texels `texel` plane units wide (see `SpritePlan::mips`). Non-sprite
+    /// footprints are returned unchanged.
+    pub fn with_filter<'b>(self, mips: &'b SpriteMips, texel: f32) -> Footprint<'b>
+    where
+        'a: 'b,
+    {
+        match self {
+            Footprint::Sprite {
+                plan,
+                radius,
+                window,
+            } => {
+                let plan: SpritePlan<'b> = plan;
+                Footprint::Sprite {
+                    plan: SpritePlan {
+                        mips: Some(mips),
+                        texel,
+                        ..plan
+                    },
+                    radius,
+                    window,
+                }
+            }
+            other => other,
+        }
+    }
+
     /// Convenience constructor for a sprite footprint with its sampling plan
     /// prepared once for the dab's `radius`.
     pub fn sprite(stamp: SpriteStamp<'a>, radius: f32, window: Window) -> Footprint<'a> {
@@ -526,6 +671,40 @@ mod tests {
             width: w,
             height: h,
             rgba,
+        }
+    }
+
+    #[test]
+    fn prefiltered_sprite_averages_detail_finer_than_a_texel() {
+        // 1-pixel checker, 64 px across a 64-unit dab: one sprite pixel per
+        // plane unit. Point-sampled, every read is 0 or 1 (that is the moiré);
+        // with destination texels 8 units wide it must read the ~50% average
+        // everywhere. Texels smaller than a sprite pixel stay point-sampled.
+        let mut spr = solid_sprite(64, 64, 0);
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                if (x + y) % 2 == 0 {
+                    spr.rgba[((y * 64 + x) * 4 + 3) as usize] = 255;
+                }
+            }
+        }
+        let stamp = SpriteStamp {
+            sprite: &spr,
+            rotation: 0.0,
+            flip_x: false,
+            flip_y: false,
+        };
+        let fp = Footprint::sprite(stamp, 32.0, Window::Round);
+        let mips = SpriteMips::new(&spr);
+        let coarse = fp.with_filter(&mips, 8.0);
+        let fine = fp.with_filter(&mips, 0.5);
+        for i in 0..40 {
+            let p = Vec2::new(i as f32 * 0.37 - 7.0, i as f32 * 0.21 - 4.0);
+            match coarse.sample(p) {
+                FootprintSample::Coverage(c) => assert!((c - 0.5).abs() < 0.02, "{c} at {p:?}"),
+                other => panic!("expected coverage, got {other:?}"),
+            }
+            assert_eq!(fine.sample(p), fp.sample(p), "sub-pixel texels must stay crisp");
         }
     }
 
@@ -667,7 +846,21 @@ mod tests {
             4.0,
             Window::SpriteBounds,
         );
-        assert!((spr.outer_radius() - 4.0).abs() < 1e-6);
+        // A square sprite's box is 8 x 8: its corners are 4 * sqrt(2) out.
+        assert!((spr.outer_radius() - 4.0 * std::f32::consts::SQRT_2).abs() < 1e-5);
+        let wide = solid_sprite(4, 2, 255);
+        let spr = Footprint::sprite(
+            SpriteStamp {
+                sprite: &wide,
+                rotation: 0.7,
+                flip_x: false,
+                flip_y: false,
+            },
+            4.0,
+            Window::SpriteBounds,
+        );
+        // 8 x 4 box: half-diagonal sqrt(16 + 4).
+        assert!((spr.outer_radius() - 20f32.sqrt()).abs() < 1e-5);
     }
 
     #[test]
