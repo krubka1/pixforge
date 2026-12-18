@@ -36,7 +36,9 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("PixForge — Stylized 3D Texture Painter")
             .with_inner_size([1400.0, 900.0])
-            .with_min_inner_size([900.0, 600.0]),
+            .with_min_inner_size([900.0, 600.0])
+            .with_app_id("pixforge")
+            .with_icon(window_icon()),
         ..Default::default()
     };
 
@@ -45,4 +47,17 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| Ok(Box::new(pixforge::PixForgeApp::new(cc)))),
     )
+}
+
+/// The window / taskbar / dock icon (on Windows the exe also embeds
+/// assets/icon.ico for Explorer and shortcuts).
+fn window_icon() -> egui::IconData {
+    let img = image::load_from_memory(include_bytes!("../assets/icon.png"))
+        .expect("bundled icon decodes")
+        .into_rgba8();
+    egui::IconData {
+        width: img.width(),
+        height: img.height(),
+        rgba: img.into_raw(),
+    }
 }

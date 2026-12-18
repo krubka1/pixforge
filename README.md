@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.png" alt="PixForge" width="240"></p>
+
 # PixForge
 
 **Stylized 3D texture painter** — paint directly on your mesh with a stylized
