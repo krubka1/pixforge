@@ -10,8 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::io::{
-    emissive_from_maps, normal_map_from_height, orm_from_material, png_bytes, MeshData,
-    TextureData,
+    emissive_from_maps, normal_map_from_height, orm_from_material, png_bytes, MeshData, TextureData,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -135,7 +134,10 @@ pub fn texture_set(mesh: &MeshData, preset: ExportPreset, base: &str) -> Option<
     let maps = match preset {
         ExportPreset::Gltf => vec![
             map(file("BaseColor"), albedo.rgba.clone()),
-            map(file("OcclusionRoughnessMetallic"), orm_from_material(&material)),
+            map(
+                file("OcclusionRoughnessMetallic"),
+                orm_from_material(&material),
+            ),
             map(file("Normal"), normal_gl.clone()),
             map(file("Emissive"), emissive),
         ],
@@ -143,7 +145,10 @@ pub fn texture_set(mesh: &MeshData, preset: ExportPreset, base: &str) -> Option<
             let file = |suffix: &str| format!("T_{base}_{suffix}.png");
             vec![
                 map(file("BaseColor"), albedo.rgba.clone()),
-                map(file("OcclusionRoughnessMetallic"), orm_from_material(&material)),
+                map(
+                    file("OcclusionRoughnessMetallic"),
+                    orm_from_material(&material),
+                ),
                 map(file("Normal"), normal_dx()),
                 map(file("Emissive"), emissive),
             ]
@@ -207,7 +212,10 @@ pub fn export_texture_set(
     preset: ExportPreset,
 ) -> std::io::Result<Vec<PathBuf>> {
     let set = texture_set(mesh, preset, base).ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidData, "nothing to export: no layers")
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "nothing to export: no layers",
+        )
     })?;
     std::fs::create_dir_all(dir)?;
     let mut written = Vec::with_capacity(set.maps.len());
@@ -240,7 +248,9 @@ fn sanitize(name: &str) -> String {
             }
         })
         .collect();
-    let stem = stem.trim_matches(|c| c == '.' || c == ' ').replace(' ', "_");
+    let stem = stem
+        .trim_matches(|c| c == '.' || c == ' ')
+        .replace(' ', "_");
     if stem.is_empty() {
         "Texture".to_string()
     } else {
@@ -300,10 +310,16 @@ mod tests {
         }
 
         let urp = texture_set(&mesh, ExportPreset::UnityUrp, "a").unwrap();
-        assert_eq!(find(&urp, "a_MetallicSmoothness.png").rgba[..4], [255, 255, 255, 255 - r]);
+        assert_eq!(
+            find(&urp, "a_MetallicSmoothness.png").rgba[..4],
+            [255, 255, 255, 255 - r]
+        );
 
         let hdrp = texture_set(&mesh, ExportPreset::UnityHdrp, "a").unwrap();
-        assert_eq!(find(&hdrp, "a_MaskMap.png").rgba[..4], [255, 255, 255, 255 - r]);
+        assert_eq!(
+            find(&hdrp, "a_MaskMap.png").rgba[..4],
+            [255, 255, 255, 255 - r]
+        );
 
         let ue = texture_set(&mesh, ExportPreset::Unreal, "a").unwrap();
         assert!(ue.maps.iter().all(|m| m.file_name.starts_with("T_a_")));

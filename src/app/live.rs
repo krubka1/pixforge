@@ -105,7 +105,12 @@ fn start(core: &mut Core, ctx: &egui::Context) {
             );
             core.live.link = Some(link);
         }
-        Err(e) => core.status = format!("Could not start the live link on port {}: {e}", core.live.port),
+        Err(e) => {
+            core.status = format!(
+                "Could not start the live link on port {}: {e}",
+                core.live.port
+            )
+        }
     }
 }
 
@@ -150,7 +155,11 @@ pub(super) fn tick(core: &mut Core, ctx: &egui::Context) {
             Incoming::Unwrapped { object, mesh } => {
                 core.uv.awaiting_blender = false;
                 if core.live.object.as_deref() == Some(object.as_str()) {
-                    super::uvfix::replace_geometry_rebaking(core, mesh, "Blender's Smart UV Project");
+                    super::uvfix::replace_geometry_rebaking(
+                        core,
+                        mesh,
+                        "Blender's Smart UV Project",
+                    );
                 }
             }
             Incoming::Status(text) => {
@@ -199,7 +208,13 @@ fn content_signature(core: &Core, mesh: &MeshData) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (core.history.edits, core.preview_gen, mesh.layers.len()).hash(&mut h);
     for l in &mesh.layers {
-        (l.visible, l.blend.to_byte(), l.mask_enabled, l.mask.is_some()).hash(&mut h);
+        (
+            l.visible,
+            l.blend.to_byte(),
+            l.mask_enabled,
+            l.mask.is_some(),
+        )
+            .hash(&mut h);
         for v in [
             l.opacity,
             l.roughness,
@@ -357,7 +372,12 @@ pub(super) fn menu_ui(ui: &mut Ui, core: &mut Core) {
     let running = core.live.is_running();
     let state = if !running {
         "Off".to_string()
-    } else if let Some(client) = core.live.client.as_deref().filter(|_| core.live.is_connected()) {
+    } else if let Some(client) = core
+        .live
+        .client
+        .as_deref()
+        .filter(|_| core.live.is_connected())
+    {
         match core.live.object.as_deref() {
             Some(o) => format!("{client} · painting {o}"),
             None => format!("{client} · no object linked yet"),
@@ -366,7 +386,12 @@ pub(super) fn menu_ui(ui: &mut Ui, core: &mut Core) {
         "Waiting for Blender…".to_string()
     };
     ui.label(egui::RichText::new(state).color(pal.chrome_text_weak));
-    if let Some(warn) = core.live.outdated.as_deref().filter(|_| core.live.is_connected()) {
+    if let Some(warn) = core
+        .live
+        .outdated
+        .as_deref()
+        .filter(|_| core.live.is_connected())
+    {
         ui.label(egui::RichText::new(warn).color(ui.visuals().warn_fg_color));
     }
     ui.separator();
@@ -391,19 +416,30 @@ pub(super) fn menu_ui(ui: &mut Ui, core: &mut Core) {
     }
     ui.horizontal(|ui| {
         ui.label("Send maps at");
-        let label = |s: u32| if s == 0 { "Full size".to_string() } else { format!("{s} px") };
+        let label = |s: u32| {
+            if s == 0 {
+                "Full size".to_string()
+            } else {
+                format!("{s} px")
+            }
+        };
         egui::ComboBox::from_id_salt("live_max_side")
             .selected_text(label(core.live.max_side))
             .show_ui(ui, |ui| {
                 for s in [0, 4096, 2048, 1024, 512] {
-                    if ui.selectable_value(&mut core.live.max_side, s, label(s)).changed() {
+                    if ui
+                        .selectable_value(&mut core.live.max_side, s, label(s))
+                        .changed()
+                    {
                         core.live.sent = None;
                     }
                 }
             });
     })
     .response
-    .on_hover_text("Smaller maps update Blender faster while you paint; exports are always full size");
+    .on_hover_text(
+        "Smaller maps update Blender faster while you paint; exports are always full size",
+    );
     ui.separator();
     if ui
         .button("Save Blender Add-on…")
@@ -420,7 +456,9 @@ pub(super) fn menu_ui(ui: &mut Ui, core: &mut Core) {
 
 /// `major.minor.patch` from the bundled add-on's `bl_info`.
 fn bundled_addon_version() -> Option<(u32, u32, u32)> {
-    let line = ADDON_SOURCE.lines().find(|l| l.trim_start().starts_with("\"version\":"))?;
+    let line = ADDON_SOURCE
+        .lines()
+        .find(|l| l.trim_start().starts_with("\"version\":"))?;
     let inner = line.split_once('(')?.1.split_once(')')?.0;
     parse_version(inner, ',')
 }
@@ -476,11 +514,18 @@ pub(super) fn indicator(ui: &mut Ui, core: &Core) {
         return;
     }
     let (color, tip) = if core.live.is_connected() {
-        (egui::Color32::from_rgb(90, 200, 120), "Blender is connected")
+        (
+            egui::Color32::from_rgb(90, 200, 120),
+            "Blender is connected",
+        )
     } else {
-        (egui::Color32::from_rgb(220, 170, 60), "Waiting for Blender to connect")
+        (
+            egui::Color32::from_rgb(220, 170, 60),
+            "Waiting for Blender to connect",
+        )
     };
-    ui.label(egui::RichText::new("● Blender").color(color)).on_hover_text(tip);
+    ui.label(egui::RichText::new("● Blender").color(color))
+        .on_hover_text(tip);
 }
 
 #[cfg(test)]

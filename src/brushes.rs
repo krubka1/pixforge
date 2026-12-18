@@ -470,7 +470,13 @@ fn stipple_sprite(size: u32, seed: u32) -> TextureData {
 fn splatter_sprite(size: u32, seed: u32) -> TextureData {
     let mut rng = Lcg::new(seed);
     let mut drops: Vec<(f32, f32, f32)> = (0..4)
-        .map(|_| (rng.range(-0.3, 0.3), rng.range(-0.3, 0.3), rng.range(0.14, 0.26)))
+        .map(|_| {
+            (
+                rng.range(-0.3, 0.3),
+                rng.range(-0.3, 0.3),
+                rng.range(0.14, 0.26),
+            )
+        })
         .collect();
     for _ in 0..45 {
         let a = rng.range(0.0, std::f32::consts::TAU);
@@ -1428,20 +1434,43 @@ mod tests {
         // Materials (wood, rust, fabrics) are painted from the material
         // library; the brush list only holds tips.
         let lib = BrushLibrary::new(std::env::temp_dir().join("pixforge_no_such_brushes"));
-        for tip in ["Round", "Chalk", "Splotch", "Splatter", "Stipple", "Scratches", "Grain"] {
-            assert!(lib.entries.iter().any(|e| e.name == tip), "missing tip {tip:?}");
+        for tip in [
+            "Round",
+            "Chalk",
+            "Splotch",
+            "Splatter",
+            "Stipple",
+            "Scratches",
+            "Grain",
+        ] {
+            assert!(
+                lib.entries.iter().any(|e| e.name == tip),
+                "missing tip {tip:?}"
+            );
         }
         for material in ["Wood", "Rust", "Denim", "Brushed Metal"] {
             assert!(
                 !lib.entries.iter().any(|e| e.name == material),
                 "{material:?} is a material, not a brush"
             );
-            assert!(material_pattern(material, 64).is_some(), "{material:?} pattern exists");
+            assert!(
+                material_pattern(material, 64).is_some(),
+                "{material:?} pattern exists"
+            );
         }
-        for (name, _, gen) in tip_generators().into_iter().filter(|t| t.1 == BrushKind::Stamp) {
+        for (name, _, gen) in tip_generators()
+            .into_iter()
+            .filter(|t| t.1 == BrushKind::Stamp)
+        {
             let t = gen(64, seed_for(name));
-            let (lo, hi) = t.rgba.chunks_exact(4).fold((255u8, 0u8), |(lo, hi), p| (lo.min(p[3]), hi.max(p[3])));
-            assert!(hi > 200 && lo < 30, "{name}: tip should have solid and empty parts ({lo}..{hi})");
+            let (lo, hi) = t
+                .rgba
+                .chunks_exact(4)
+                .fold((255u8, 0u8), |(lo, hi), p| (lo.min(p[3]), hi.max(p[3])));
+            assert!(
+                hi > 200 && lo < 30,
+                "{name}: tip should have solid and empty parts ({lo}..{hi})"
+            );
         }
     }
 

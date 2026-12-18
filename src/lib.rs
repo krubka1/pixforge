@@ -19,8 +19,8 @@ mod project;
 mod recovery;
 mod render;
 mod smart;
-mod uv;
 mod ui_kit;
+mod uv;
 
 pub use app::PixForgeApp;
 pub use brushes::generate_ship_pack;

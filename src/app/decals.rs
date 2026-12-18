@@ -88,7 +88,11 @@ fn frame_on_screen(core: &Core, rect: egui::Rect) -> Option<Frame> {
         mid(corners[3], corners[0]),
     ];
     let out = (edges[0] - center).normalized();
-    let out = if out.x.is_finite() { out } else { egui::vec2(0.0, -1.0) };
+    let out = if out.x.is_finite() {
+        out
+    } else {
+        egui::vec2(0.0, -1.0)
+    };
     Some(Frame {
         center,
         corners,
@@ -209,7 +213,11 @@ pub(super) fn rerender_all(core: &mut Core) {
 fn load_decal_image(path: &std::path::Path) -> Result<TextureData, String> {
     let img = image::open(path).map_err(|e| e.to_string())?;
     let img = if img.width().max(img.height()) > MAX_DECAL_SIDE {
-        img.resize(MAX_DECAL_SIDE, MAX_DECAL_SIDE, image::imageops::FilterType::Triangle)
+        img.resize(
+            MAX_DECAL_SIDE,
+            MAX_DECAL_SIDE,
+            image::imageops::FilterType::Triangle,
+        )
     } else {
         img
     };
@@ -364,7 +372,11 @@ fn add_decal_layer_at(
     let (w, h) = mesh
         .active_layer_texture()
         .map_or((res, res), |t| (t.width, t.height));
-    let at = if mesh.layers.is_empty() { 0 } else { mesh.active_layer + 1 };
+    let at = if mesh.layers.is_empty() {
+        0
+    } else {
+        mesh.active_layer + 1
+    };
     let mut layer = Layer::blank(format!("Decal · {name}"), w, h, [0, 0, 0, 0]);
     layer.decal = Some(decal);
     mesh.layers.insert(at, layer);
@@ -433,7 +445,9 @@ pub(super) fn viewport_input(ui: &Ui, rect: egui::Rect, core: &mut Core, can_sta
             }
         };
         core.history.record(snap);
-        let center = if handle == Handle::Inside && !frame.as_ref().is_some_and(|f| inside_quad(&f.corners, pos)) {
+        let center = if handle == Handle::Inside
+            && !frame.as_ref().is_some_and(|f| inside_quad(&f.corners, pos))
+        {
             pos
         } else {
             center
@@ -557,7 +571,11 @@ fn rotation_sign(core: &Core, rect: egui::Rect) -> f32 {
             } else if delta < -std::f32::consts::PI {
                 delta += std::f32::consts::TAU;
             }
-            if delta >= 0.0 { 1.0 } else { -1.0 }
+            if delta >= 0.0 {
+                1.0
+            } else {
+                -1.0
+            }
         }
         _ => 1.0,
     }
@@ -607,19 +625,38 @@ pub(super) fn draw_gizmo(ui: &Ui, rect: egui::Rect, core: &Core, _w: u32, _h: u3
         );
     };
     for (i, c) in f.corners.iter().enumerate() {
-        square(*c, if hot(Handle::Corner(i)) { 11.0 } else { 9.0 }, hot(Handle::Corner(i)));
+        square(
+            *c,
+            if hot(Handle::Corner(i)) { 11.0 } else { 9.0 },
+            hot(Handle::Corner(i)),
+        );
     }
     for (i, e) in f.edges.iter().enumerate() {
-        square(*e, if hot(Handle::Edge(i)) { 9.0 } else { 7.0 }, hot(Handle::Edge(i)));
+        square(
+            *e,
+            if hot(Handle::Edge(i)) { 9.0 } else { 7.0 },
+            hot(Handle::Edge(i)),
+        );
     }
     painter.circle_stroke(f.center, 4.0, egui::Stroke::new(1.5, col));
 
     let hint = "Drag inside: move · Corners: resize · Edges: stretch · Knob: rotate (Shift snaps) · Click the model: place there";
     let at = rect.center_bottom() - egui::vec2(0.0, 14.0);
-    let galley = painter.layout_no_wrap(hint.to_string(), egui::FontId::proportional(12.0), egui::Color32::WHITE);
-    let bg = egui::Rect::from_center_size(at - egui::vec2(0.0, galley.size().y * 0.5), galley.size() + egui::vec2(16.0, 8.0));
+    let galley = painter.layout_no_wrap(
+        hint.to_string(),
+        egui::FontId::proportional(12.0),
+        egui::Color32::WHITE,
+    );
+    let bg = egui::Rect::from_center_size(
+        at - egui::vec2(0.0, galley.size().y * 0.5),
+        galley.size() + egui::vec2(16.0, 8.0),
+    );
     painter.rect_filled(bg, 6.0, egui::Color32::from_black_alpha(150));
-    painter.galley(bg.center() - galley.size() * 0.5, galley, egui::Color32::WHITE);
+    painter.galley(
+        bg.center() - galley.size() * 0.5,
+        galley,
+        egui::Color32::WHITE,
+    );
 }
 
 /// The Decal panel (shown for decal layers).
@@ -662,7 +699,9 @@ pub(super) fn panel_ui(ui: &mut Ui, core: &mut Core) {
         ui.label("Depth");
         track(
             ui.add(egui::Slider::new(&mut e.depth, 0.02..=2.0))
-                .on_hover_text("How far through the model it projects; lower keeps it off thin parts' far side"),
+                .on_hover_text(
+                "How far through the model it projects; lower keeps it off thin parts' far side",
+            ),
             &mut changed,
         );
         ui.end_row();
@@ -724,7 +763,9 @@ pub(super) fn panel_ui(ui: &mut Ui, core: &mut Core) {
             }
         }
         if ui_kit::button(ui, "Apply", ui_kit::Btn::Accent)
-            .on_hover_text("Bake the decal into the layer's paint so you can paint over it (undoable)")
+            .on_hover_text(
+                "Bake the decal into the layer's paint so you can paint over it (undoable)",
+            )
             .clicked()
         {
             if let Some(mesh) = core.mesh.as_mut() {
@@ -747,7 +788,10 @@ pub(super) fn panel_ui(ui: &mut Ui, core: &mut Core) {
 /// Per frame: finish a preview render once the pointer is released
 /// anywhere (a slider drag ends outside the viewport too).
 pub(super) fn tick(ctx: &egui::Context, core: &mut Core) {
-    if core.decals.needs_full && core.decals.drag.is_none() && !ctx.input(|i| i.pointer.primary_down()) {
+    if core.decals.needs_full
+        && core.decals.drag.is_none()
+        && !ctx.input(|i| i.pointer.primary_down())
+    {
         render_active(core, true);
     }
 }
@@ -760,8 +804,18 @@ mod tests {
         let p = egui::pos2;
         Frame {
             center: p(100.0, 100.0),
-            corners: [p(50.0, 50.0), p(150.0, 50.0), p(150.0, 150.0), p(50.0, 150.0)],
-            edges: [p(100.0, 50.0), p(150.0, 100.0), p(100.0, 150.0), p(50.0, 100.0)],
+            corners: [
+                p(50.0, 50.0),
+                p(150.0, 50.0),
+                p(150.0, 150.0),
+                p(50.0, 150.0),
+            ],
+            edges: [
+                p(100.0, 50.0),
+                p(150.0, 100.0),
+                p(100.0, 150.0),
+                p(50.0, 100.0),
+            ],
             knob: p(100.0, 22.0),
             knob_base: p(100.0, 50.0),
         }
@@ -787,8 +841,18 @@ mod tests {
 
     #[test]
     fn stretch_changes_only_the_height() {
-        let img = TextureData { width: 4, height: 2, rgba: vec![255; 32] };
-        let mut d = Decal::new(Arc::new(img), glam::Vec3::ZERO, glam::Vec3::Z, glam::Vec3::Y, 1.0);
+        let img = TextureData {
+            width: 4,
+            height: 2,
+            rgba: vec![255; 32],
+        };
+        let mut d = Decal::new(
+            Arc::new(img),
+            glam::Vec3::ZERO,
+            glam::Vec3::Z,
+            glam::Vec3::Y,
+            1.0,
+        );
         let h0 = d.half_extents();
         assert_eq!(h0, glam::Vec2::new(0.5, 0.25));
         d.stretch = 2.0;
@@ -804,7 +868,13 @@ mod tests {
             rgba: vec![255; 16],
         };
         let mut layer = Layer::blank("d", 32, 32, [0, 0, 0, 0]);
-        layer.decal = Some(Decal::new(Arc::new(img), glam::Vec3::Z, glam::Vec3::Z, glam::Vec3::Y, 0.5));
+        layer.decal = Some(Decal::new(
+            Arc::new(img),
+            glam::Vec3::Z,
+            glam::Vec3::Z,
+            glam::Vec3::Y,
+            0.5,
+        ));
         mesh.layers = vec![layer];
         let snap = snapshot_of(&mesh);
         mesh.layers[0].decal.as_mut().unwrap().size = 2.0;

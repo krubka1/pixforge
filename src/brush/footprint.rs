@@ -235,7 +235,13 @@ pub fn sprite_key(sprite: &TextureData) -> u64 {
     for &b in bytes.iter().step_by(step) {
         sample = (sample ^ b as u64).wrapping_mul(0x0000_0100_0000_01B3);
     }
-    let ident = (bytes.as_ptr() as usize, bytes.len(), sprite.width, sprite.height, sample);
+    let ident = (
+        bytes.as_ptr() as usize,
+        bytes.len(),
+        sprite.width,
+        sprite.height,
+        sample,
+    );
     let mut memo = MEMO.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, k)) = memo.iter().find(|(i, _)| *i == ident) {
         return *k;
@@ -556,7 +562,11 @@ impl<'a> Footprint<'a> {
             // A sprite fills its own box (2r on the long side): the corners
             // lie at half the box diagonal, whatever the rotation. Pattern
             // windows reach as far as their window shape does.
-            Footprint::Sprite { plan, radius, window } => match window {
+            Footprint::Sprite {
+                plan,
+                radius,
+                window,
+            } => match window {
                 Window::SpriteBounds => 0.5 * (plan.ww * plan.ww + plan.wh * plan.wh).sqrt(),
                 Window::Square => radius * std::f32::consts::SQRT_2,
                 Window::Round | Window::Diamond => *radius,
@@ -704,7 +714,11 @@ mod tests {
                 FootprintSample::Coverage(c) => assert!((c - 0.5).abs() < 0.02, "{c} at {p:?}"),
                 other => panic!("expected coverage, got {other:?}"),
             }
-            assert_eq!(fine.sample(p), fp.sample(p), "sub-pixel texels must stay crisp");
+            assert_eq!(
+                fine.sample(p),
+                fp.sample(p),
+                "sub-pixel texels must stay crisp"
+            );
         }
     }
 

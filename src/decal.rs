@@ -43,7 +43,13 @@ pub struct Decal {
 }
 
 impl Decal {
-    pub fn new(image: Arc<TextureData>, center: Vec3, normal: Vec3, up_hint: Vec3, size: f32) -> Self {
+    pub fn new(
+        image: Arc<TextureData>,
+        center: Vec3,
+        normal: Vec3,
+        up_hint: Vec3,
+        size: f32,
+    ) -> Self {
         let normal = normal.try_normalize().unwrap_or(Vec3::Z);
         Self {
             image,
@@ -83,7 +89,10 @@ impl Decal {
     /// Half-width and half-height in world units.
     pub fn half_extents(&self) -> Vec2 {
         let aspect = self.image.height as f32 / self.image.width.max(1) as f32;
-        Vec2::new(self.size * 0.5, self.size * 0.5 * aspect * self.stretch.max(1e-3))
+        Vec2::new(
+            self.size * 0.5,
+            self.size * 0.5 * aspect * self.stretch.max(1e-3),
+        )
     }
 
     /// The four corners of the decal's rectangle in world space (top-left,
@@ -144,7 +153,11 @@ impl Decal {
                 // Cull triangles entirely on one side of the box.
                 let local = p.map(|q| {
                     let d = q - self.center;
-                    Vec3::new(d.dot(r) / half.x, d.dot(u) / half.y, d.dot(n) / reach.max(1e-9))
+                    Vec3::new(
+                        d.dot(r) / half.x,
+                        d.dot(u) / half.y,
+                        d.dot(n) / reach.max(1e-9),
+                    )
                 });
                 let outside = (0..3).any(|axis| {
                     local.iter().all(|l| l[axis] > 1.0) || local.iter().all(|l| l[axis] < -1.0)
@@ -159,7 +172,9 @@ impl Decal {
                 raster(t, width, height, |x, y, b| {
                     let pos = p[0] * b.x + p[1] * b.y + p[2] * b.z;
                     let nrm = if has_normals {
-                        let m = mesh.normals[i[0]] * b.x + mesh.normals[i[1]] * b.y + mesh.normals[i[2]] * b.z;
+                        let m = mesh.normals[i[0]] * b.x
+                            + mesh.normals[i[1]] * b.y
+                            + mesh.normals[i[2]] * b.z;
                         m.try_normalize().unwrap_or(face)
                     } else {
                         face
@@ -207,7 +222,8 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 /// An up vector perpendicular to `n`, as close to `hint` as possible.
 fn orthogonal_up(n: Vec3, hint: Vec3) -> Vec3 {
     let u = hint - n * hint.dot(n);
-    u.try_normalize().unwrap_or_else(|| n.any_orthonormal_vector())
+    u.try_normalize()
+        .unwrap_or_else(|| n.any_orthonormal_vector())
 }
 
 /// Texels of a UV triangle (texel centres within ~0.7 texel of it, so seams
@@ -221,8 +237,14 @@ fn raster(t: [Vec2; 3], w: u32, h: u32, mut f: impl FnMut(usize, usize, Vec3)) {
     }
     let lo = p[0].min(p[1]).min(p[2]) - Vec2::ONE;
     let hi = p[0].max(p[1]).max(p[2]) + Vec2::ONE;
-    let (x0, y0) = (lo.x.floor().max(0.0) as usize, lo.y.floor().max(0.0) as usize);
-    let (x1, y1) = ((hi.x.ceil() as usize).min(w as usize), (hi.y.ceil() as usize).min(h as usize));
+    let (x0, y0) = (
+        lo.x.floor().max(0.0) as usize,
+        lo.y.floor().max(0.0) as usize,
+    );
+    let (x1, y1) = (
+        (hi.x.ceil() as usize).min(w as usize),
+        (hi.y.ceil() as usize).min(h as usize),
+    );
     let sign = d.signum();
     let edges = [(p[0], p[1]), (p[1], p[2]), (p[2], p[0])];
     for y in y0..y1 {
@@ -278,7 +300,11 @@ mod tests {
                 }
             })
             .collect();
-        Arc::new(TextureData { width: w, height: h, rgba })
+        Arc::new(TextureData {
+            width: w,
+            height: h,
+            rgba,
+        })
     }
 
     fn at(t: &TextureData, u: f32, v: f32) -> [u8; 4] {
@@ -307,7 +333,11 @@ mod tests {
         d.flip_x = false;
         d.rotation = std::f32::consts::PI;
         let tex = d.render(&plane(), 64, 64, false);
-        assert_eq!(at(&tex, 0.7, 0.45), [255, 0, 0, 255], "turned upside down: red on the right");
+        assert_eq!(
+            at(&tex, 0.7, 0.45),
+            [255, 0, 0, 255],
+            "turned upside down: red on the right"
+        );
         d.rotation = 0.0;
         d.size = 1.8;
         let tex = d.render(&plane(), 64, 64, false);
@@ -335,7 +365,11 @@ mod tests {
         let hidden = d.render(&m, 32, 32, true);
         assert_eq!(at(&hidden, 0.5, 0.6)[3], 0, "covered by the front plane");
         let preview = d.render(&m, 32, 32, false);
-        assert_eq!(at(&preview, 0.5, 0.6)[3], 255, "no occlusion in a fast preview");
+        assert_eq!(
+            at(&preview, 0.5, 0.6)[3],
+            255,
+            "no occlusion in a fast preview"
+        );
     }
 
     #[test]

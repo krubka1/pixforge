@@ -53,30 +53,250 @@ const fn m(
     bump: f32,
     tile: f32,
 ) -> Material {
-    Material { name, category, pattern, low, high, roughness, metallic, height, bump, tile }
+    Material {
+        name,
+        category,
+        pattern,
+        low,
+        high,
+        roughness,
+        metallic,
+        height,
+        bump,
+        tile,
+    }
 }
 
 /// The built-in library, grouped by category.
 pub const LIBRARY: &[Material] = &[
-    m("Steel", "Metal", "Brushed Metal", [118, 121, 126], [196, 199, 204], 0.32, 1.0, 0.01, 1.0, 0.5),
-    m("Gold", "Metal", "Grain", [176, 128, 38], [236, 186, 84], 0.25, 1.0, 0.005, 1.0, 0.3),
-    m("Hammered Copper", "Metal", "Hammered Metal", [128, 62, 36], [212, 122, 78], 0.3, 1.0, 0.05, 2.0, 0.25),
-    m("Diamond Plate", "Metal", "Diamond Plate", [104, 106, 110], [184, 186, 190], 0.38, 1.0, 0.08, 3.0, 0.12),
-    m("Rust", "Metal", "Rust", [74, 32, 16], [182, 92, 40], 0.92, 0.15, 0.05, 2.5, 0.3),
-    m("Wood", "Natural", "Wood", [88, 52, 28], [170, 116, 66], 0.6, 0.0, 0.03, 1.5, 0.35),
-    m("Marble", "Natural", "Marble", [150, 150, 148], [240, 238, 234], 0.15, 0.0, 0.005, 0.5, 0.6),
-    m("Stone", "Natural", "Stone", [84, 82, 78], [164, 158, 150], 0.85, 0.0, 0.06, 2.5, 0.35),
-    m("Concrete", "Natural", "Concrete", [108, 106, 102], [172, 170, 164], 0.95, 0.0, 0.03, 1.5, 0.4),
-    m("Sand", "Natural", "Sand", [168, 140, 98], [226, 202, 154], 0.95, 0.0, 0.03, 1.5, 0.25),
-    m("Dirt", "Natural", "Grunge", [52, 40, 28], [112, 90, 66], 0.95, 0.0, 0.025, 1.5, 0.4),
-    m("Leather", "Fabric", "Pebbled Leather", [58, 34, 22], [122, 78, 50], 0.55, 0.0, 0.04, 1.5, 0.2),
-    m("Denim", "Fabric", "Denim", [26, 44, 82], [88, 118, 166], 0.85, 0.0, 0.03, 1.5, 0.08),
-    m("Canvas", "Fabric", "Canvas", [150, 136, 108], [212, 198, 168], 0.9, 0.0, 0.035, 1.5, 0.1),
-    m("Linen", "Fabric", "Linen", [182, 172, 152], [236, 230, 216], 0.85, 0.0, 0.025, 1.2, 0.07),
-    m("Burlap", "Fabric", "Burlap", [118, 90, 54], [190, 160, 112], 0.92, 0.0, 0.05, 2.0, 0.12),
-    m("Corduroy", "Fabric", "Corduroy", [82, 60, 40], [150, 118, 86], 0.85, 0.0, 0.045, 2.0, 0.12),
-    m("Velvet", "Fabric", "Velvet", [78, 14, 34], [156, 40, 72], 0.7, 0.0, 0.015, 1.0, 0.3),
-    m("Silk", "Fabric", "Silk", [168, 158, 192], [234, 228, 244], 0.3, 0.0, 0.008, 0.8, 0.3),
+    m(
+        "Steel",
+        "Metal",
+        "Brushed Metal",
+        [118, 121, 126],
+        [196, 199, 204],
+        0.32,
+        1.0,
+        0.01,
+        1.0,
+        0.5,
+    ),
+    m(
+        "Gold",
+        "Metal",
+        "Grain",
+        [176, 128, 38],
+        [236, 186, 84],
+        0.25,
+        1.0,
+        0.005,
+        1.0,
+        0.3,
+    ),
+    m(
+        "Hammered Copper",
+        "Metal",
+        "Hammered Metal",
+        [128, 62, 36],
+        [212, 122, 78],
+        0.3,
+        1.0,
+        0.05,
+        2.0,
+        0.25,
+    ),
+    m(
+        "Diamond Plate",
+        "Metal",
+        "Diamond Plate",
+        [104, 106, 110],
+        [184, 186, 190],
+        0.38,
+        1.0,
+        0.08,
+        3.0,
+        0.12,
+    ),
+    m(
+        "Rust",
+        "Metal",
+        "Rust",
+        [74, 32, 16],
+        [182, 92, 40],
+        0.92,
+        0.15,
+        0.05,
+        2.5,
+        0.3,
+    ),
+    m(
+        "Wood",
+        "Natural",
+        "Wood",
+        [88, 52, 28],
+        [170, 116, 66],
+        0.6,
+        0.0,
+        0.03,
+        1.5,
+        0.35,
+    ),
+    m(
+        "Marble",
+        "Natural",
+        "Marble",
+        [150, 150, 148],
+        [240, 238, 234],
+        0.15,
+        0.0,
+        0.005,
+        0.5,
+        0.6,
+    ),
+    m(
+        "Stone",
+        "Natural",
+        "Stone",
+        [84, 82, 78],
+        [164, 158, 150],
+        0.85,
+        0.0,
+        0.06,
+        2.5,
+        0.35,
+    ),
+    m(
+        "Concrete",
+        "Natural",
+        "Concrete",
+        [108, 106, 102],
+        [172, 170, 164],
+        0.95,
+        0.0,
+        0.03,
+        1.5,
+        0.4,
+    ),
+    m(
+        "Sand",
+        "Natural",
+        "Sand",
+        [168, 140, 98],
+        [226, 202, 154],
+        0.95,
+        0.0,
+        0.03,
+        1.5,
+        0.25,
+    ),
+    m(
+        "Dirt",
+        "Natural",
+        "Grunge",
+        [52, 40, 28],
+        [112, 90, 66],
+        0.95,
+        0.0,
+        0.025,
+        1.5,
+        0.4,
+    ),
+    m(
+        "Leather",
+        "Fabric",
+        "Pebbled Leather",
+        [58, 34, 22],
+        [122, 78, 50],
+        0.55,
+        0.0,
+        0.04,
+        1.5,
+        0.2,
+    ),
+    m(
+        "Denim",
+        "Fabric",
+        "Denim",
+        [26, 44, 82],
+        [88, 118, 166],
+        0.85,
+        0.0,
+        0.03,
+        1.5,
+        0.08,
+    ),
+    m(
+        "Canvas",
+        "Fabric",
+        "Canvas",
+        [150, 136, 108],
+        [212, 198, 168],
+        0.9,
+        0.0,
+        0.035,
+        1.5,
+        0.1,
+    ),
+    m(
+        "Linen",
+        "Fabric",
+        "Linen",
+        [182, 172, 152],
+        [236, 230, 216],
+        0.85,
+        0.0,
+        0.025,
+        1.2,
+        0.07,
+    ),
+    m(
+        "Burlap",
+        "Fabric",
+        "Burlap",
+        [118, 90, 54],
+        [190, 160, 112],
+        0.92,
+        0.0,
+        0.05,
+        2.0,
+        0.12,
+    ),
+    m(
+        "Corduroy",
+        "Fabric",
+        "Corduroy",
+        [82, 60, 40],
+        [150, 118, 86],
+        0.85,
+        0.0,
+        0.045,
+        2.0,
+        0.12,
+    ),
+    m(
+        "Velvet",
+        "Fabric",
+        "Velvet",
+        [78, 14, 34],
+        [156, 40, 72],
+        0.7,
+        0.0,
+        0.015,
+        1.0,
+        0.3,
+    ),
+    m(
+        "Silk",
+        "Fabric",
+        "Silk",
+        [168, 158, 192],
+        [234, 228, 244],
+        0.3,
+        0.0,
+        0.008,
+        0.8,
+        0.3,
+    ),
 ];
 
 /// The library entry called `name`.
@@ -92,7 +312,11 @@ impl Material {
     fn pattern(&self) -> Arc<TextureData> {
         static CACHE: OnceLock<Mutex<HashMap<&'static str, Arc<TextureData>>>> = OnceLock::new();
         let cache = CACHE.get_or_init(Default::default);
-        if let Some(t) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(self.pattern) {
+        if let Some(t) = cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(self.pattern)
+        {
             return t.clone();
         }
         let tex = Arc::new(
@@ -138,11 +362,15 @@ impl Material {
 
     /// The pattern's tile size in world units on `mesh`.
     fn tile_world(&self, mesh: &MeshData, scale: f32) -> f32 {
-        let (lo, hi) = mesh
-            .positions
-            .iter()
-            .fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
-        let diag = if lo.x <= hi.x { (hi - lo).length() } else { 1.0 };
+        let (lo, hi) = mesh.positions.iter().fold(
+            (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+            |(lo, hi), p| (lo.min(*p), hi.max(*p)),
+        );
+        let diag = if lo.x <= hi.x {
+            (hi - lo).length()
+        } else {
+            1.0
+        };
         (diag.max(1e-6) * self.tile * scale.max(0.01)).max(1e-6)
     }
 
@@ -179,7 +407,10 @@ impl Material {
 
         for t in mesh.indices.chunks_exact(3) {
             let ix = [t[0] as usize, t[1] as usize, t[2] as usize];
-            if ix.iter().any(|&i| i >= mesh.positions.len() || i >= mesh.uvs.len()) {
+            if ix
+                .iter()
+                .any(|&i| i >= mesh.positions.len() || i >= mesh.uvs.len())
+            {
                 continue;
             }
             let uv = ix.map(|i| Vec2::new(mesh.uvs[i].0 * w as f32, mesh.uvs[i].1 * h as f32));
@@ -208,7 +439,8 @@ impl Material {
                     }
                     let pos = p[0] * b0 + p[1] * b1 + p[2] * b2;
                     let nor = (nrm[0] * b0 + nrm[1] * b1 + nrm[2] * b2).normalize_or(face_n);
-                    value[y as usize * w as usize + x as usize] = triplanar(&pattern, pos / tile, nor);
+                    value[y as usize * w as usize + x as usize] =
+                        triplanar(&pattern, pos / tile, nor);
                 }
             }
         }
@@ -226,7 +458,16 @@ impl Material {
                         continue;
                     }
                     let (mut sum, mut cnt) = (0.0f32, 0u32);
-                    for (dx, dy) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
+                    for (dx, dy) in [
+                        (-1i32, 0i32),
+                        (1, 0),
+                        (0, -1),
+                        (0, 1),
+                        (-1, -1),
+                        (1, -1),
+                        (-1, 1),
+                        (1, 1),
+                    ] {
                         let (nx, ny) = (x as i32 + dx, y as i32 + dy);
                         if nx < 0 || ny < 0 || nx >= wi as i32 || ny >= hi_ as i32 {
                             continue;
@@ -266,8 +507,16 @@ impl Material {
             relief.extend_from_slice(&[255, 255, 255, (r * 255.0).round() as u8]);
         }
         (
-            TextureData { width: w, height: h, rgba: paint },
-            TextureData { width: w, height: h, rgba: relief },
+            TextureData {
+                width: w,
+                height: h,
+                rgba: paint,
+            },
+            TextureData {
+                width: w,
+                height: h,
+                rgba: relief,
+            },
         )
     }
 
@@ -304,7 +553,11 @@ impl Material {
                 let shine = 2.0 / (self.roughness * self.roughness).max(0.02);
                 let spec = n.dot(half).max(0.0).powf(shine) * (1.2 - self.roughness);
                 let spec_col = Vec3::splat(0.04).lerp(base, self.metallic);
-                let env = if self.metallic > 0.0 { base * 0.35 * self.metallic } else { Vec3::ZERO };
+                let env = if self.metallic > 0.0 {
+                    base * 0.35 * self.metallic
+                } else {
+                    Vec3::ZERO
+                };
                 let c = base * diffuse + spec_col * spec * 3.0 + env;
                 let i = ((y * size + x) * 4) as usize;
                 for (k, ch) in c.to_array().into_iter().enumerate() {
@@ -333,7 +586,10 @@ fn triplanar(pattern: &TextureData, p: Vec3, n: Vec3) -> f32 {
     if w.z > 0.01 {
         v += w.z * sample(pattern, p.x, p.y);
     }
-    v / (w.x * (w.x > 0.01) as u8 as f32 + w.y * (w.y > 0.01) as u8 as f32 + w.z * (w.z > 0.01) as u8 as f32).max(1e-6)
+    v / (w.x * (w.x > 0.01) as u8 as f32
+        + w.y * (w.y > 0.01) as u8 as f32
+        + w.z * (w.z > 0.01) as u8 as f32)
+        .max(1e-6)
 }
 
 /// Bilinear, wrapping read of the pattern's alpha at tile coordinates.
@@ -379,7 +635,13 @@ mod tests {
         let wood = find("Wood").unwrap();
         let layer = wood.bake_layer(&mesh, 64, 64, 1.0);
         assert_eq!(layer.name, "Wood");
-        assert!(layer.mask.as_ref().unwrap().rgba.chunks_exact(4).all(|p| p[3] == 0));
+        assert!(layer
+            .mask
+            .as_ref()
+            .unwrap()
+            .rgba
+            .chunks_exact(4)
+            .all(|p| p[3] == 0));
         let relief = &layer.pattern.as_ref().unwrap().height;
         let (lo, hi) = relief
             .rgba
@@ -387,7 +649,11 @@ mod tests {
             .fold((255u8, 0u8), |(lo, hi), p| (lo.min(p[3]), hi.max(p[3])));
         assert!(hi - lo > 60, "the pattern varies ({lo}..{hi})");
         assert!(layer.texture.rgba.chunks_exact(4).all(|p| p[3] == 255));
-        let mean = relief.rgba.chunks_exact(4).map(|p| p[3] as f32).sum::<f32>()
+        let mean = relief
+            .rgba
+            .chunks_exact(4)
+            .map(|p| p[3] as f32)
+            .sum::<f32>()
             / (relief.rgba.len() / 4) as f32;
         assert!((mean - 127.5).abs() < 6.0, "relief is centred ({mean})");
         assert!(layer.height > 0.0 && layer.height < 0.1, "{}", layer.height);
@@ -418,4 +684,3 @@ mod tests {
         assert_eq!(at(0, 0), 0);
     }
 }
-

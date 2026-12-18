@@ -156,12 +156,18 @@ fn resample(tex: &TextureData, w: u32, h: u32) -> io::Result<TextureData> {
 fn read_decal(r: &mut Reader) -> io::Result<crate::decal::Decal> {
     let (iw, ih) = (r.u32()?, r.u32()?);
     if iw == 0 || ih == 0 || iw > 16384 || ih > 16384 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "bad decal image size"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "bad decal image size",
+        ));
     }
     let size = r.u32()? as usize;
     let rgba = decompress(&r.bytes(size)?)?;
     if rgba.len() as u64 != iw as u64 * ih as u64 * 4 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "decal image size mismatch"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "decal image size mismatch",
+        ));
     }
     let mut v3 = || -> io::Result<glam::Vec3> { Ok(glam::Vec3::new(r.f32()?, r.f32()?, r.f32()?)) };
     let (center, normal, up) = (v3()?, v3()?, v3()?);
@@ -169,8 +175,15 @@ fn read_decal(r: &mut Reader) -> io::Result<crate::decal::Decal> {
     let flip_x = r.bytes(1)?[0] != 0;
     let (depth, fade) = (r.f32()?, r.f32()?);
     let normal = normal.try_normalize();
-    if !center.is_finite() || normal.is_none() || !up.is_finite() || !(dsize.is_finite() && dsize > 0.0) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "bad decal placement"));
+    if !center.is_finite()
+        || normal.is_none()
+        || !up.is_finite()
+        || !(dsize.is_finite() && dsize > 0.0)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "bad decal placement",
+        ));
     }
     let image = std::sync::Arc::new(TextureData {
         width: iw,
@@ -243,9 +256,11 @@ pub fn save_project(path: &str, mesh: &MeshData) -> io::Result<()> {
         w.f32(layer.emissive_color[1]);
         w.f32(layer.emissive_color[2]);
         // A mask of the wrong size can't be composited; don't persist it.
-        match layer.mask.as_ref().filter(|m| {
-            m.width == layer.texture.width && m.height == layer.texture.height
-        }) {
+        match layer
+            .mask
+            .as_ref()
+            .filter(|m| m.width == layer.texture.width && m.height == layer.texture.height)
+        {
             Some(mask) => {
                 w.bytes(&[1, layer.mask_enabled as u8]);
                 let compressed = compress(mask.width, mask.height, &mask.rgba)?;

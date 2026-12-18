@@ -63,14 +63,27 @@ pub const MAP_EMISSIVE: u8 = 3;
 /// A message from Blender, already validated.
 #[derive(Debug)]
 pub enum Incoming {
-    Connected { client: String },
-    Disconnected { reason: String },
+    Connected {
+        client: String,
+    },
+    Disconnected {
+        reason: String,
+    },
     /// The linked object's geometry (no layers).
-    Mesh { object: String, mesh: MeshData },
+    Mesh {
+        object: String,
+        mesh: MeshData,
+    },
     /// The object's current base-colour image, sent before its first mesh.
-    Image { object: String, texture: TextureData },
+    Image {
+        object: String,
+        texture: TextureData,
+    },
     /// The geometry after an UNWRAP request: same triangles, new UVs.
-    Unwrapped { object: String, mesh: MeshData },
+    Unwrapped {
+        object: String,
+        mesh: MeshData,
+    },
     /// A message from the add-on for the status line.
     Status(String),
 }
@@ -111,8 +124,12 @@ impl LiveLink {
         let stream = Arc::new(Mutex::new(None));
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         {
-            let (outbox, stop, connected, stream) =
-                (outbox.clone(), stop.clone(), connected.clone(), stream.clone());
+            let (outbox, stop, connected, stream) = (
+                outbox.clone(),
+                stop.clone(),
+                connected.clone(),
+                stream.clone(),
+            );
             std::thread::Builder::new()
                 .name("pixforge-livelink".to_string())
                 .spawn(move || accept_loop(listener, tx, outbox, stop, connected, stream, wake))?;
@@ -431,7 +448,10 @@ struct Cursor<'a> {
 impl<'a> Cursor<'a> {
     fn take(&mut self, n: usize) -> io::Result<&'a [u8]> {
         let end = self.pos.checked_add(n).ok_or_else(|| invalid("overflow"))?;
-        let s = self.data.get(self.pos..end).ok_or_else(|| invalid("truncated"))?;
+        let s = self
+            .data
+            .get(self.pos..end)
+            .ok_or_else(|| invalid("truncated"))?;
         self.pos = end;
         Ok(s)
     }
@@ -465,7 +485,10 @@ impl<'a> Cursor<'a> {
 /// Parses one Blender → PixForge frame. Unknown kinds are skipped (`None`)
 /// so a newer add-on can add messages.
 pub fn parse_message(kind: u8, payload: &[u8]) -> io::Result<Option<Incoming>> {
-    let mut c = Cursor { data: payload, pos: 0 };
+    let mut c = Cursor {
+        data: payload,
+        pos: 0,
+    };
     match kind {
         KIND_HELLO => {
             let protocol = c.u32()?;
@@ -474,7 +497,10 @@ pub fn parse_message(kind: u8, payload: &[u8]) -> io::Result<Option<Incoming>> {
                     "add-on speaks protocol {protocol}, PixForge speaks {PROTOCOL}: update the add-on"
                 )));
             }
-            let client = String::from_utf8_lossy(c.rest()).chars().take(MAX_NAME).collect();
+            let client = String::from_utf8_lossy(c.rest())
+                .chars()
+                .take(MAX_NAME)
+                .collect();
             Ok(Some(Incoming::Connected { client }))
         }
         KIND_MESH | KIND_UNWRAPPED => {
@@ -696,9 +722,17 @@ mod tests {
 
         let layers = vec![Layer::blank("l", 4, 2, [12, 34, 56, 255])];
         let mut frame = Vec::new();
-        write_frame(&mut frame, KIND_TEXTURES, &textures_payload(layers, 0).unwrap()).unwrap();
+        write_frame(
+            &mut frame,
+            KIND_TEXTURES,
+            &textures_payload(layers, 0).unwrap(),
+        )
+        .unwrap();
         let out = addon_script("--decode-textures", &frame).expect("decoder ran");
-        assert_eq!(String::from_utf8(out).unwrap().trim(), "4 2 0,1,2,3 12,34,56,255");
+        assert_eq!(
+            String::from_utf8(out).unwrap().trim(),
+            "4 2 0,1,2,3 12,34,56,255"
+        );
     }
 
     #[test]
@@ -711,7 +745,9 @@ mod tests {
         })
         .unwrap();
         let mut client = TcpStream::connect(("127.0.0.1", link.port())).unwrap();
-        client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
         write_frame(&mut client, KIND_HELLO, &hello()).unwrap();
         let sphere = MeshData::uv_sphere(0.5, 4, 6);
         write_frame(&mut client, KIND_MESH, &encode_mesh("Suzanne", &sphere)).unwrap();
@@ -742,7 +778,12 @@ mod tests {
         let (kind, payload) = read_frame(&mut client).unwrap().unwrap();
         assert_eq!(kind, KIND_UNWRAP);
         assert_eq!(f32::from_le_bytes(payload[0..4].try_into().unwrap()), 66.0);
-        write_frame(&mut client, KIND_UNWRAPPED, &encode_mesh("Suzanne", &sphere)).unwrap();
+        write_frame(
+            &mut client,
+            KIND_UNWRAPPED,
+            &encode_mesh("Suzanne", &sphere),
+        )
+        .unwrap();
         write_frame(&mut client, KIND_STATUS, b"done").unwrap();
         let mut got = Vec::new();
         for _ in 0..200 {

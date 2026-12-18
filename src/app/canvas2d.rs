@@ -119,7 +119,6 @@ pub(super) fn texture_ui(ui: &mut Ui, core: &mut Core) {
                 core.canvas2d.needs_fit = false;
             }
 
-
             // The canvas widget fills the whole panel; a dark backdrop sits
             // behind the atlas.
             let (rect, _resp) =
@@ -191,8 +190,8 @@ pub(super) fn texture_ui(ui: &mut Ui, core: &mut Core) {
             // Pan: drag with the middle mouse button, or hold Space and drag
             // with the left one (for trackpads and pens). A Space pan holds
             // until the button is released, so it never turns into a stroke.
-            let space_held = !ui.ctx().egui_wants_keyboard_input()
-                && ui.input(|i| i.key_down(egui::Key::Space));
+            let space_held =
+                !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_down(egui::Key::Space));
             if hovered && space_held && pressed {
                 core.canvas2d.space_panning = true;
             }
@@ -245,7 +244,11 @@ pub(super) fn texture_ui(ui: &mut Ui, core: &mut Core) {
                 });
                 if zin || zout {
                     let step = core.canvas2d.zoom.log2();
-                    let step = if zin { step.floor() + 1.0 } else { step.ceil() - 1.0 };
+                    let step = if zin {
+                        step.floor() + 1.0
+                    } else {
+                        step.ceil() - 1.0
+                    };
                     zoom_about(&mut core.canvas2d, step.exp2(), pointer);
                     ui.ctx().request_repaint();
                 }
@@ -843,9 +846,16 @@ pub(super) fn texture_ui(ui: &mut Ui, core: &mut Core) {
                     }
                     // Shift mid-stroke paints a straight line from the
                     // stroke's start: show where it will go.
-                    if let Some(st) = core.stroke_2d.as_ref().filter(|_| ui.input(|i| i.modifiers.shift)) {
+                    if let Some(st) = core
+                        .stroke_2d
+                        .as_ref()
+                        .filter(|_| ui.input(|i| i.modifiers.shift))
+                    {
                         let start = img_rect.min
-                            + egui::vec2(st.start.x * img_rect.width(), st.start.y * img_rect.height());
+                            + egui::vec2(
+                                st.start.x * img_rect.width(),
+                                st.start.y * img_rect.height(),
+                            );
                         p.line_segment([start, p_pos], egui::Stroke::new(1.0, stroke));
                         p.circle_stroke(start, 3.0, egui::Stroke::new(1.0, stroke));
                     }
@@ -1002,7 +1012,11 @@ pub(super) fn draw_uv_overlay(ui: &mut Ui, rect: egui::Rect, clip: egui::Rect, c
         let (u1, v1) = mesh.uvs[b as usize];
         painter.line_segment(
             [to_pos(u0, v0), to_pos(u1, v1)],
-            if boundary { boundary_stroke } else { interior_stroke },
+            if boundary {
+                boundary_stroke
+            } else {
+                interior_stroke
+            },
         );
     }
 }

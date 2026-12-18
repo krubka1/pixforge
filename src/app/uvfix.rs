@@ -73,7 +73,10 @@ fn layout_key(mesh: &MeshData) -> u64 {
 /// Blender unwrap that never came back.
 pub(super) fn tick(core: &mut Core) {
     if core.uv.awaiting_blender
-        && (core.uv.asked_at.is_some_and(|t| t.elapsed() > BLENDER_TIMEOUT)
+        && (core
+            .uv
+            .asked_at
+            .is_some_and(|t| t.elapsed() > BLENDER_TIMEOUT)
             || !core.live.is_connected())
     {
         core.uv.awaiting_blender = false;
@@ -116,7 +119,10 @@ fn problem_text(r: &UvReport) -> Option<String> {
         parts.push(format!("{} triangles reach outside the texture", r.outside));
     }
     if r.degenerate > 0 {
-        parts.push(format!("{} triangles have no UV space and can't be painted", r.degenerate));
+        parts.push(format!(
+            "{} triangles have no UV space and can't be painted",
+            r.degenerate
+        ));
     }
     Some(parts.join("; "))
 }
@@ -144,7 +150,10 @@ pub(super) fn banner(ui: &mut Ui, rect: egui::Rect, core: &mut Core) {
             } else {
                 egui::Color32::from_rgb(255, 240, 210)
             })
-            .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(214, 150, 40)))
+            .stroke(egui::Stroke::new(
+                1.0,
+                egui::Color32::from_rgb(214, 150, 40),
+            ))
             .corner_radius(6.0)
             .inner_margin(egui::Margin::symmetric(10, 6))
             .show(ui, |ui| {
@@ -200,16 +209,20 @@ pub(super) fn dialog(ctx: &egui::Context, core: &mut Core) {
              surface; the undo history is cleared.",
         );
         ui.add_space(6.0);
-        egui::Grid::new("smart_uv_grid").num_columns(2).show(ui, |ui| {
-            ui.label("Angle limit");
-            ui.add(egui::Slider::new(&mut core.uv.angle, 15.0..=89.0).suffix("°"))
-                .on_hover_text("Lower makes more, flatter pieces (less stretching, more seams)");
-            ui.end_row();
-            ui.label("Gap between pieces");
-            ui.add(egui::Slider::new(&mut core.uv.margin_px, 1.0..=32.0).suffix(" px"))
-                .on_hover_text("Room for the paint to bleed past each piece's edge");
-            ui.end_row();
-        });
+        egui::Grid::new("smart_uv_grid")
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.label("Angle limit");
+                ui.add(egui::Slider::new(&mut core.uv.angle, 15.0..=89.0).suffix("°"))
+                    .on_hover_text(
+                        "Lower makes more, flatter pieces (less stretching, more seams)",
+                    );
+                ui.end_row();
+                ui.label("Gap between pieces");
+                ui.add(egui::Slider::new(&mut core.uv.margin_px, 1.0..=32.0).suffix(" px"))
+                    .on_hover_text("Room for the paint to bleed past each piece's edge");
+                ui.end_row();
+            });
         ui.add_space(6.0);
         if linked {
             ui.label(if connected {
@@ -230,7 +243,14 @@ pub(super) fn dialog(ctx: &egui::Context, core: &mut Core) {
         ui.horizontal(|ui| {
             let can = core.mesh.is_some() && !core.uv.awaiting_blender && (!linked || connected);
             if ui
-                .add_enabled(can, egui::Button::new(if linked { "Unwrap in Blender" } else { "Unwrap" }))
+                .add_enabled(
+                    can,
+                    egui::Button::new(if linked {
+                        "Unwrap in Blender"
+                    } else {
+                        "Unwrap"
+                    }),
+                )
                 .clicked()
             {
                 run = true;
@@ -274,7 +294,8 @@ pub(super) fn unwrap(core: &mut Core) {
             core.status = "Connect Blender to unwrap its object".to_string();
             return;
         }
-        core.live.request_unwrap(s.angle_limit, s.margin / s.resolution as f32);
+        core.live
+            .request_unwrap(s.angle_limit, s.margin / s.resolution as f32);
         core.uv.awaiting_blender = true;
         core.uv.asked_at = Some(Instant::now());
         core.status = "Asked Blender to unwrap…".to_string();
@@ -337,7 +358,11 @@ pub(super) fn replace_geometry_rebaking(core: &mut Core, new: MeshData, source: 
 }
 
 /// Red fill over overlapping triangles, for the UV overlay.
-pub(super) fn paint_overlaps(painter: &egui::Painter, core: &Core, to_pos: impl Fn(f32, f32) -> egui::Pos2) {
+pub(super) fn paint_overlaps(
+    painter: &egui::Painter,
+    core: &Core,
+    to_pos: impl Fn(f32, f32) -> egui::Pos2,
+) {
     let (Some(r), Some(mesh)) = (core.uv.report(), core.mesh.as_ref()) else {
         return;
     };
@@ -366,7 +391,9 @@ pub(super) fn paint_overlaps(painter: &egui::Painter, core: &Core, to_pos: impl 
 /// Texture-menu entries.
 pub(super) fn menu_ui(ui: &mut Ui, core: &mut Core) {
     let label = match core.uv.report() {
-        Some(r) if r.overlap_fraction() > 0.01 => format!("Smart UV Unwrap…  ({} overlap)", percent(r)),
+        Some(r) if r.overlap_fraction() > 0.01 => {
+            format!("Smart UV Unwrap…  ({} overlap)", percent(r))
+        }
         _ => "Smart UV Unwrap…".to_string(),
     };
     if ui

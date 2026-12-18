@@ -680,7 +680,8 @@ fn src_over_height_pattern(
     gba: [u8; 3],
     opacity: f32,
 ) {
-    if cover.width != acc.width || cover.height != acc.height || relief.rgba.len() != acc.rgba.len() {
+    if cover.width != acc.width || cover.height != acc.height || relief.rgba.len() != acc.rgba.len()
+    {
         return;
     }
     let row = acc.width as usize * 4;
@@ -699,7 +700,12 @@ fn src_over_height_pattern(
                 }
                 let p = rp[i + 3] as f32 / 255.0 * 2.0 - 1.0;
                 let hv = ((height * p).clamp(-1.0, 1.0) + 1.0) * 0.5;
-                let src = [hv, gba[0] as f32 / 255.0, gba[1] as f32 / 255.0, gba[2] as f32 / 255.0];
+                let src = [
+                    hv,
+                    gba[0] as f32 / 255.0,
+                    gba[1] as f32 / 255.0,
+                    gba[2] as f32 / 255.0,
+                ];
                 for c in 0..4 {
                     let d = ap[i + c] as f32 / 255.0;
                     ap[i + c] = ((src[c] * sa + d * (1.0 - sa)) * 255.0)
@@ -976,7 +982,9 @@ impl Layer {
     /// Flips the mask: revealed texels become hidden and vice versa.
     pub fn invert_mask(&mut self) {
         if let Some(m) = self.mask.as_mut() {
-            m.rgba.par_chunks_exact_mut(4).for_each(|px| px[3] = 255 - px[3]);
+            m.rgba
+                .par_chunks_exact_mut(4)
+                .for_each(|px| px[3] = 255 - px[3]);
         }
     }
 
@@ -1088,7 +1096,12 @@ impl MeshData {
             rgba: vec![0; (w * h * 4) as usize],
         };
         for layer in visible {
-            src_over(&mut acc, &layer.masked_texture(), layer.opacity, layer.blend);
+            src_over(
+                &mut acc,
+                &layer.masked_texture(),
+                layer.opacity,
+                layer.blend,
+            );
         }
         Some(acc)
     }
@@ -1305,7 +1318,8 @@ impl MeshData {
                             let d = map.rgba[di + c] as f32 / 255.0;
                             map.rgba[di + c] = ((s * sa + d * (1.0 - sa)) * 255.0)
                                 .round()
-                                .clamp(0.0, 255.0) as u8;
+                                .clamp(0.0, 255.0)
+                                as u8;
                         }
                     }
                 }
@@ -2272,10 +2286,16 @@ mod tests {
 
         // Bypassing the mask shows the whole layer; inverting flips it.
         mesh.layers[1].mask_enabled = false;
-        assert_eq!(mesh.flattened_atlas().unwrap().rgba[at(6)..at(6) + 3], [200, 50, 50]);
+        assert_eq!(
+            mesh.flattened_atlas().unwrap().rgba[at(6)..at(6) + 3],
+            [200, 50, 50]
+        );
         mesh.layers[1].mask_enabled = true;
         mesh.layers[1].invert_mask();
-        assert_eq!(mesh.flattened_atlas().unwrap().rgba[at(1)..at(1) + 3], [10, 10, 10]);
+        assert_eq!(
+            mesh.flattened_atlas().unwrap().rgba[at(1)..at(1) + 3],
+            [10, 10, 10]
+        );
 
         // Applying bakes the mask into alpha without changing the look.
         let before = mesh.flattened_atlas().unwrap();

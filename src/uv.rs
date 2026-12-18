@@ -68,10 +68,30 @@ fn for_texels(t: [Vec2; 3], res: u32, mut f: impl FnMut(usize, usize)) {
     }
     // Counter-clockwise in y-down texel space.
     let p = if area < 0.0 { [p[0], p[2], p[1]] } else { p };
-    let x0 = p.iter().map(|v| v.x).fold(f32::INFINITY, f32::min).floor().max(0.0) as usize;
-    let y0 = p.iter().map(|v| v.y).fold(f32::INFINITY, f32::min).floor().max(0.0) as usize;
-    let x1 = (p.iter().map(|v| v.x).fold(f32::NEG_INFINITY, f32::max).ceil() as usize).min(res as usize);
-    let y1 = (p.iter().map(|v| v.y).fold(f32::NEG_INFINITY, f32::max).ceil() as usize).min(res as usize);
+    let x0 = p
+        .iter()
+        .map(|v| v.x)
+        .fold(f32::INFINITY, f32::min)
+        .floor()
+        .max(0.0) as usize;
+    let y0 = p
+        .iter()
+        .map(|v| v.y)
+        .fold(f32::INFINITY, f32::min)
+        .floor()
+        .max(0.0) as usize;
+    let x1 = (p
+        .iter()
+        .map(|v| v.x)
+        .fold(f32::NEG_INFINITY, f32::max)
+        .ceil() as usize)
+        .min(res as usize);
+    let y1 = (p
+        .iter()
+        .map(|v| v.y)
+        .fold(f32::NEG_INFINITY, f32::max)
+        .ceil() as usize)
+        .min(res as usize);
     let edges = [(p[0], p[1]), (p[1], p[2]), (p[2], p[0])];
     // Top-left rule: an edge owns the texels exactly on it if it is a top
     // edge (horizontal, going left) or a left edge (going down).
@@ -127,7 +147,9 @@ pub fn analyze(mesh: &MeshData, res: u32) -> UvReport {
             report.degenerate += 1;
             continue;
         }
-        if t.iter().any(|v| v.x < -1e-4 || v.y < -1e-4 || v.x > 1.0001 || v.y > 1.0001) {
+        if t.iter()
+            .any(|v| v.x < -1e-4 || v.y < -1e-4 || v.x > 1.0001 || v.y > 1.0001)
+        {
             report.outside += 1;
         }
         for_texels(t, res, |x, y| {
@@ -210,7 +232,10 @@ pub fn smart_unwrap(mesh: &MeshData, settings: &UnwrapSettings) -> Option<MeshDa
         for k in 0..3 {
             let (a, b) = (welded[idx[k] as usize], welded[idx[(k + 1) % 3] as usize]);
             if a != b {
-                edge_tris.entry((a.min(b), a.max(b))).or_default().push(ti as u32);
+                edge_tris
+                    .entry((a.min(b), a.max(b)))
+                    .or_default()
+                    .push(ti as u32);
             }
         }
     }
@@ -261,7 +286,8 @@ pub fn smart_unwrap(mesh: &MeshData, settings: &UnwrapSettings) -> Option<MeshDa
                 let next = out.positions.len() as u32;
                 let vi = *remap.entry((orig, ci)).or_insert_with(|| {
                     out.positions.push(pos[orig as usize]);
-                    out.normals.push(mesh.normals.get(orig as usize).copied().unwrap_or(Vec3::Y));
+                    out.normals
+                        .push(mesh.normals.get(orig as usize).copied().unwrap_or(Vec3::Y));
                     out.uvs.push((uv.x, uv.y));
                     next
                 });
@@ -341,7 +367,11 @@ fn project(
     for &t in tris {
         avg += unit[t] * areas[t].max(1e-12);
     }
-    let worst = |d: Vec3| tris.iter().map(|&t| unit[t].dot(d)).fold(f32::INFINITY, f32::min);
+    let worst = |d: Vec3| {
+        tris.iter()
+            .map(|&t| unit[t].dot(d))
+            .fold(f32::INFINITY, f32::min)
+    };
     let n = match avg.try_normalize() {
         Some(a) if worst(a) >= worst(seed) => a,
         _ => seed,
@@ -553,10 +583,16 @@ fn for_texels_conservative(t: [Vec2; 3], res: u32, mut f: impl FnMut(usize, usiz
         return;
     }
     let p = if area < 0.0 { [p[0], p[2], p[1]] } else { p };
-    let x0 = (p.iter().map(|v| v.x).fold(f32::INFINITY, f32::min) - 1.0).floor().max(0.0) as usize;
-    let y0 = (p.iter().map(|v| v.y).fold(f32::INFINITY, f32::min) - 1.0).floor().max(0.0) as usize;
-    let x1 = ((p.iter().map(|v| v.x).fold(f32::NEG_INFINITY, f32::max) + 1.0).ceil() as usize).min(res as usize);
-    let y1 = ((p.iter().map(|v| v.y).fold(f32::NEG_INFINITY, f32::max) + 1.0).ceil() as usize).min(res as usize);
+    let x0 = (p.iter().map(|v| v.x).fold(f32::INFINITY, f32::min) - 1.0)
+        .floor()
+        .max(0.0) as usize;
+    let y0 = (p.iter().map(|v| v.y).fold(f32::INFINITY, f32::min) - 1.0)
+        .floor()
+        .max(0.0) as usize;
+    let x1 = ((p.iter().map(|v| v.x).fold(f32::NEG_INFINITY, f32::max) + 1.0).ceil() as usize)
+        .min(res as usize);
+    let y1 = ((p.iter().map(|v| v.y).fold(f32::NEG_INFINITY, f32::max) + 1.0).ceil() as usize)
+        .min(res as usize);
     let edges = [(p[0], p[1]), (p[1], p[2]), (p[2], p[0])];
     for y in y0..y1 {
         for x in x0..x1 {
@@ -656,12 +692,18 @@ mod tests {
         let mut m = MeshData::default();
         for z in [0.0, 2.0] {
             let base = m.positions.len() as u32;
-            for (x, y, u, v) in [(0., 0., 0., 0.), (1., 0., 1., 0.), (1., 1., 1., 1.), (0., 1., 0., 1.)] {
+            for (x, y, u, v) in [
+                (0., 0., 0., 0.),
+                (1., 0., 1., 0.),
+                (1., 1., 1., 1.),
+                (0., 1., 0., 1.),
+            ] {
                 m.positions.push(Vec3::new(x, y, z));
                 m.normals.push(Vec3::Z);
                 m.uvs.push((u, v));
             }
-            m.indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+            m.indices
+                .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
         }
         m
     }
@@ -708,7 +750,10 @@ mod tests {
         let r = analyze(&new, 256);
         assert_eq!(r.overlapping, 0);
         assert_eq!(r.outside, 0);
-        assert!(new.uvs.iter().all(|(u, v)| (0.0..=1.0).contains(u) && (0.0..=1.0).contains(v)));
+        assert!(new
+            .uvs
+            .iter()
+            .all(|(u, v)| (0.0..=1.0).contains(u) && (0.0..=1.0).contains(v)));
     }
 
     #[test]
@@ -734,10 +779,17 @@ mod tests {
             }
             (t[1] - t[0]).perp_dot(t[2] - t[0]).abs() / a3
         };
-        let rs: Vec<f32> = (0..new.indices.len() / 3).map(ratio).filter(|r| r.is_finite()).collect();
+        let rs: Vec<f32> = (0..new.indices.len() / 3)
+            .map(ratio)
+            .filter(|r| r.is_finite())
+            .collect();
         let max = rs.iter().copied().fold(0.0f32, f32::max);
         let floor = 66f32.to_radians().cos() - 0.02;
-        assert!(rs.iter().all(|r| r / max >= floor), "min {}", rs.iter().copied().fold(f32::INFINITY, f32::min) / max);
+        assert!(
+            rs.iter().all(|r| r / max >= floor),
+            "min {}",
+            rs.iter().copied().fold(f32::INFINITY, f32::min) / max
+        );
     }
 
     #[test]
@@ -747,9 +799,22 @@ mod tests {
         // Paint the old atlas red on its left half, blue on its right.
         let (w, h) = (64u32, 64u32);
         let rgba = (0..w * h)
-            .flat_map(|i| if i % w < w / 2 { [255, 0, 0, 255] } else { [0, 0, 255, 255] })
+            .flat_map(|i| {
+                if i % w < w / 2 {
+                    [255, 0, 0, 255]
+                } else {
+                    [0, 0, 255, 255]
+                }
+            })
             .collect();
-        let mut layers = vec![Layer::new("p", TextureData { width: w, height: h, rgba })];
+        let mut layers = vec![Layer::new(
+            "p",
+            TextureData {
+                width: w,
+                height: h,
+                rgba,
+            },
+        )];
         rebake_layers(&mut layers, &mesh, &new, 2);
         let tex = &layers[0].texture;
         // Surface point x = 0.9 sat in the old atlas's blue half; after the

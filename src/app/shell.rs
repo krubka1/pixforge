@@ -105,42 +105,43 @@ impl PixForgeApp {
                             .style(crate::app::blender_menu_style),
                     )
                     .ui(ui, |ui| {
-                    ui.set_min_height(32.0);
-                    self.menus(ui);
-                    ui.add_space(12.0);
-                    workspace_tabs(ui, &mut self.core.layout.workspace);
+                        ui.set_min_height(32.0);
+                        self.menus(ui);
+                        ui.add_space(12.0);
+                        workspace_tabs(ui, &mut self.core.layout.workspace);
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let has_mesh = self.core.mesh.is_some();
-                        ui.add_space(4.0);
-                        if ui
-                            .add_enabled_ui(has_mesh, |ui| {
-                                ui_kit::button(ui, "Export GLB", ui_kit::Btn::Accent)
-                            })
-                            .inner
-                            .on_hover_text("Bake every layer and save the model as a .glb")
-                            .clicked()
-                        {
-                            self.prompt_export_glb();
-                        }
-                        ui.add_space(8.0);
-                        super::live::indicator(ui, &self.core);
-                        let name = self.core.doc_name.as_deref().unwrap_or("Untitled");
-                        ui.add_space(4.0);
-                        ui.label(egui::RichText::new(name).color(pal.chrome_text_weak))
-                            .on_hover_text(
-                                self.core
-                                    .project_path
-                                    .as_deref()
-                                    .unwrap_or("Not saved as a project yet"),
-                            );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let has_mesh = self.core.mesh.is_some();
+                            ui.add_space(4.0);
+                            if ui
+                                .add_enabled_ui(has_mesh, |ui| {
+                                    ui_kit::button(ui, "Export GLB", ui_kit::Btn::Accent)
+                                })
+                                .inner
+                                .on_hover_text("Bake every layer and save the model as a .glb")
+                                .clicked()
+                            {
+                                self.prompt_export_glb();
+                            }
+                            ui.add_space(8.0);
+                            super::live::indicator(ui, &self.core);
+                            let name = self.core.doc_name.as_deref().unwrap_or("Untitled");
+                            ui.add_space(4.0);
+                            ui.label(egui::RichText::new(name).color(pal.chrome_text_weak))
+                                .on_hover_text(
+                                    self.core
+                                        .project_path
+                                        .as_deref()
+                                        .unwrap_or("Not saved as a project yet"),
+                                );
+                        });
                     });
-                });
             });
     }
 
     fn menus(&mut self, ui: &mut Ui) {
-        ui.style_mut().visuals.widgets.inactive.fg_stroke.color = UiPalette::of(ui).chrome_text_weak;
+        ui.style_mut().visuals.widgets.inactive.fg_stroke.color =
+            UiPalette::of(ui).chrome_text_weak;
         let sc = self.core.shortcuts.clone();
         let key = move |a: ShortcutAction| {
             let b = sc.get(a);
@@ -167,7 +168,10 @@ impl PixForgeApp {
                 self.prompt_open_model();
             }
             if ui
-                .add(egui::Button::new("Open Project…").shortcut_text(key(ShortcutAction::OpenProject)))
+                .add(
+                    egui::Button::new("Open Project…")
+                        .shortcut_text(key(ShortcutAction::OpenProject)),
+                )
                 .on_hover_text("Open a .pixforge project with all layers")
                 .clicked()
             {
@@ -178,7 +182,8 @@ impl PixForgeApp {
             if ui
                 .add_enabled(
                     has_mesh,
-                    egui::Button::new("Save Project").shortcut_text(key(ShortcutAction::SaveProject)),
+                    egui::Button::new("Save Project")
+                        .shortcut_text(key(ShortcutAction::SaveProject)),
                 )
                 .clicked()
             {
@@ -213,7 +218,10 @@ impl PixForgeApp {
                     self.prompt_open_environment();
                 }
                 if ui
-                    .add_enabled(self.core.env_path.is_some(), egui::Button::new("Clear Skybox"))
+                    .add_enabled(
+                        self.core.env_path.is_some(),
+                        egui::Button::new("Clear Skybox"),
+                    )
                     .on_hover_text("Back to the analytic sky")
                     .clicked()
                 {
@@ -288,7 +296,9 @@ impl PixForgeApp {
             }
             ui.separator();
             if ui
-                .add(egui::Button::new("Swap Colors").shortcut_text(key(ShortcutAction::SwapColors)))
+                .add(
+                    egui::Button::new("Swap Colors").shortcut_text(key(ShortcutAction::SwapColors)),
+                )
                 .clicked()
             {
                 ui.close();
@@ -296,7 +306,10 @@ impl PixForgeApp {
             }
             ui.separator();
             if ui
-                .add(egui::Button::new("Preferences…").shortcut_text(key(ShortcutAction::Preferences)))
+                .add(
+                    egui::Button::new("Preferences…")
+                        .shortcut_text(key(ShortcutAction::Preferences)),
+                )
                 .clicked()
             {
                 ui.close();
@@ -344,7 +357,11 @@ impl PixForgeApp {
             ui.label(
                 egui::RichText::new(format!("PixForge {}", env!("CARGO_PKG_VERSION"))).strong(),
             );
-            ui.label(egui::RichText::new("Stylized 3D texture painter").small().weak());
+            ui.label(
+                egui::RichText::new("Stylized 3D texture painter")
+                    .small()
+                    .weak(),
+            );
         });
     }
 
@@ -590,10 +607,17 @@ pub(super) fn new_blank_canvas(core: &mut Core) {
 fn workspace_tabs(ui: &mut Ui, ws: &mut Workspace) {
     for (w, label, tip) in [
         (Workspace::View3d, "Paint 3D", "Paint on the model"),
-        (Workspace::Texture2d, "Paint 2D", "Paint on the flat texture atlas"),
+        (
+            Workspace::Texture2d,
+            "Paint 2D",
+            "Paint on the flat texture atlas",
+        ),
         (Workspace::Split, "Split", "Model and texture side by side"),
     ] {
-        if ui_kit::header_button(ui, label, *ws == w).on_hover_text(tip).clicked() {
+        if ui_kit::header_button(ui, label, *ws == w)
+            .on_hover_text(tip)
+            .clicked()
+        {
             *ws = w;
         }
     }
@@ -641,16 +665,29 @@ fn tool_rail_ui(ui: &mut Ui, core: &mut Core) {
 /// Toolbar button with a drawn "picture" glyph.
 fn sticker_button(ui: &mut Ui, enabled: bool) -> egui::Response {
     let side = 34.0;
-    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), sense);
     let pal = UiPalette::of(ui);
     let p = ui.painter();
     if resp.hovered() && enabled {
         p.rect_filled(rect, egui::CornerRadius::same(RADIUS_CONTROL), pal.field);
     }
-    let tint = if enabled { pal.chrome_text } else { pal.card_border };
+    let tint = if enabled {
+        pal.chrome_text
+    } else {
+        pal.card_border
+    };
     let r = egui::Rect::from_center_size(rect.center(), egui::vec2(20.0, 16.0));
-    p.rect_stroke(r, 2.5, egui::Stroke::new(1.6, tint), egui::StrokeKind::Middle);
+    p.rect_stroke(
+        r,
+        2.5,
+        egui::Stroke::new(1.6, tint),
+        egui::StrokeKind::Middle,
+    );
     p.circle_filled(r.left_top() + egui::vec2(6.0, 5.0), 1.8, tint);
     p.add(egui::Shape::line(
         vec![
@@ -682,7 +719,11 @@ fn tool_hint(core: &Core) -> &'static str {
 
 fn status_bar_ui(ui: &mut Ui, core: &mut Core) {
     let pal = UiPalette::of(ui);
-    let small = |t: String| egui::RichText::new(t).size(11.5).color(pal.chrome_text_weak);
+    let small = |t: String| {
+        egui::RichText::new(t)
+            .size(11.5)
+            .color(pal.chrome_text_weak)
+    };
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         ui.add_space(4.0);
@@ -748,7 +789,11 @@ fn shortcut_hints(ui: &mut Ui, hint: &str) {
         color,
         ..Default::default()
     };
-    for (n, item) in hint.split("    ").filter(|t| !t.trim().is_empty()).enumerate() {
+    for (n, item) in hint
+        .split("    ")
+        .filter(|t| !t.trim().is_empty())
+        .enumerate()
+    {
         let (keys, action) = item.trim().split_once("  ").unwrap_or((item.trim(), ""));
         if n > 0 {
             job.append("", 22.0, fmt(pal.chrome_text_weak));
@@ -804,10 +849,15 @@ fn properties_ui(ui: &mut Ui, core: &mut Core) {
     let tabs = [
         (SideTab::Tool, "Brush", "Brush, stroke and texture settings"),
         (SideTab::Color, "Color", "Color picker and palettes"),
-        (SideTab::Layer, "Layer", "Blend, opacity, mask and surface material"),
+        (
+            SideTab::Layer,
+            "Layer",
+            "Blend, opacity, mask and surface material",
+        ),
         (SideTab::Bake, "Maps", "Baked mesh maps and smart materials"),
     ];
-    let (strip, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), egui::Sense::hover());
+    let (strip, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), egui::Sense::hover());
     let inner = strip.shrink2(egui::vec2(8.0, 0.0));
     let w = inner.width() / tabs.len() as f32;
     ui.painter().hline(
@@ -839,8 +889,16 @@ fn properties_ui(ui: &mut Ui, core: &mut Core) {
         let mut x = cell.center().x - total / 2.0;
         if dot {
             let c = egui::pos2(x + 4.5, cell.center().y);
-            ui.painter().circle_filled(c, 4.5, egui::Color32::from_rgb(color[0], color[1], color[2]));
-            ui.painter().circle_stroke(c, 4.5, egui::Stroke::new(1.0, egui::Color32::from_black_alpha(120)));
+            ui.painter().circle_filled(
+                c,
+                4.5,
+                egui::Color32::from_rgb(color[0], color[1], color[2]),
+            );
+            ui.painter().circle_stroke(
+                c,
+                4.5,
+                egui::Stroke::new(1.0, egui::Color32::from_black_alpha(120)),
+            );
             x += 14.0;
         }
         ui.painter().galley(
@@ -900,7 +958,10 @@ fn layers_block_ui(ui: &mut Ui, core: &mut Core) {
             let mut op = None;
             ui_kit::menu_button(ui, "…", |ui| {
                 if ui
-                    .add_enabled(layer_op_enabled(core, LayerOp::AddFill), egui::Button::new("New Fill Layer"))
+                    .add_enabled(
+                        layer_op_enabled(core, LayerOp::AddFill),
+                        egui::Button::new("New Fill Layer"),
+                    )
                     .on_hover_text(
                         "A layer of the brush color behind a black mask: give it a material, \
                          then paint to reveal it",
@@ -937,7 +998,10 @@ fn layers_block_ui(ui: &mut Ui, core: &mut Core) {
                     core.command = Some(AppCommand::ImportImage);
                 }
                 if ui
-                    .add_enabled(core.mesh.is_some(), egui::Button::new("New Decal from Image…"))
+                    .add_enabled(
+                        core.mesh.is_some(),
+                        egui::Button::new("New Decal from Image…"),
+                    )
                     .on_hover_text(
                         "Project an image onto the model as its own layer; move, scale and \
                          rotate it in the 3D view",
@@ -967,7 +1031,11 @@ fn layers_block_ui(ui: &mut Ui, core: &mut Core) {
     });
     ui.add_space(2.0);
     if core.mesh.is_none() {
-        ui_kit::empty_state(ui, "No model loaded", "Open a .gltf / .glb to start painting");
+        ui_kit::empty_state(
+            ui,
+            "No model loaded",
+            "Open a .gltf / .glb to start painting",
+        );
         ui.vertical_centered(|ui| {
             if ui_kit::button(ui, "Open Model…", ui_kit::Btn::Accent).clicked() {
                 core.command = Some(AppCommand::OpenModel);
@@ -1014,17 +1082,27 @@ fn workspace_ui(ui: &mut Ui, core: &mut Core) {
             let rect = ui.available_rect_before_wrap();
             match core.layout.workspace {
                 Workspace::View3d => {
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| viewport_ui(ui, core));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                        viewport_ui(ui, core)
+                    });
                 }
                 Workspace::Texture2d => {
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| texture_area(ui, core));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                        texture_area(ui, core)
+                    });
                 }
                 Workspace::Split => {
                     let mid = rect.center().x;
-                    let left = egui::Rect::from_min_max(rect.min, egui::pos2(mid - 1.0, rect.bottom()));
-                    let right = egui::Rect::from_min_max(egui::pos2(mid + 1.0, rect.top()), rect.max);
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| viewport_ui(ui, core));
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| texture_area(ui, core));
+                    let left =
+                        egui::Rect::from_min_max(rect.min, egui::pos2(mid - 1.0, rect.bottom()));
+                    let right =
+                        egui::Rect::from_min_max(egui::pos2(mid + 1.0, rect.top()), rect.max);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
+                        viewport_ui(ui, core)
+                    });
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
+                        texture_area(ui, core)
+                    });
                     ui.painter()
                         .vline(mid, rect.y_range(), egui::Stroke::new(2.0, pal.gap));
                 }
@@ -1087,12 +1165,35 @@ fn tool_header_ui(ui: &mut Ui, core: &mut Core) {
                     if tool != 1 {
                         super::panels::color_button(ui, core);
                     }
-                    ui_kit::field_sized(ui, 130.0, "Radius", &mut core.brush.size, 1.0..=300.0, Fmt::px().log())
-                        .on_hover_text("Brush radius in screen pixels  (Shift + wheel, or [ and ])");
-                    ui_kit::field_sized(ui, 130.0, "Strength", &mut core.brush.opacity, 0.0..=1.0, Fmt::pct())
-                        .on_hover_text("Opacity of the paint each stroke lays down");
-                    ui_kit::field_sized(ui, 130.0, "Hardness", &mut core.brush.hardness, 0.0..=1.0, Fmt::pct())
-                        .on_hover_text("How much of the radius paints at full strength before it fades");
+                    ui_kit::field_sized(
+                        ui,
+                        130.0,
+                        "Radius",
+                        &mut core.brush.size,
+                        1.0..=300.0,
+                        Fmt::px().log(),
+                    )
+                    .on_hover_text("Brush radius in screen pixels  (Shift + wheel, or [ and ])");
+                    ui_kit::field_sized(
+                        ui,
+                        130.0,
+                        "Strength",
+                        &mut core.brush.opacity,
+                        0.0..=1.0,
+                        Fmt::pct(),
+                    )
+                    .on_hover_text("Opacity of the paint each stroke lays down");
+                    ui_kit::field_sized(
+                        ui,
+                        130.0,
+                        "Hardness",
+                        &mut core.brush.hardness,
+                        0.0..=1.0,
+                        Fmt::pct(),
+                    )
+                    .on_hover_text(
+                        "How much of the radius paints at full strength before it fades",
+                    );
                     if core.layout.workspace != Workspace::View3d {
                         ui_kit::check(ui, &mut core.clip_2d_to_island, "Clip to island")
                             .on_hover_text(
@@ -1103,11 +1204,18 @@ fn tool_header_ui(ui: &mut Ui, core: &mut Core) {
                 }
                 2 => {
                     super::panels::color_button(ui, core);
-                    ui_kit::field_sized(ui, 150.0, "Tolerance", &mut core.fill_tolerance, 0.0..=1.0, Fmt::pct())
-                        .on_hover_text(
-                            "How different a texel may be from the clicked color and still fill. \
+                    ui_kit::field_sized(
+                        ui,
+                        150.0,
+                        "Tolerance",
+                        &mut core.fill_tolerance,
+                        0.0..=1.0,
+                        Fmt::pct(),
+                    )
+                    .on_hover_text(
+                        "How different a texel may be from the clicked color and still fill. \
                              0% = exact match",
-                        );
+                    );
                 }
                 _ => {
                     super::panels::color_button(ui, core);
@@ -1122,9 +1230,13 @@ fn tool_header_ui(ui: &mut Ui, core: &mut Core) {
 
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        ui_kit::popover(ui, "Lighting", "Sun, sky and exposure of the preview (not exported)", 300.0, |ui| {
-            super::panels::lighting_ui(ui, core)
-        });
+        ui_kit::popover(
+            ui,
+            "Lighting",
+            "Sun, sky and exposure of the preview (not exported)",
+            300.0,
+            |ui| super::panels::lighting_ui(ui, core),
+        );
         ui_kit::popover(ui, "Overlays", "Viewport overlays", 230.0, |ui| {
             overlays_ui(ui, core)
         });
@@ -1136,15 +1248,23 @@ const TOOL_LABELS: [&str; 5] = ["Brush", "Eraser", "Fill", "Pick", "Rect Stamp"]
 fn overlays_ui(ui: &mut Ui, core: &mut Core) {
     let pal = UiPalette::of(ui);
     let heading = |ui: &mut Ui, t: &str| {
-        ui.label(egui::RichText::new(t).size(11.5).color(pal.chrome_text_weak));
+        ui.label(
+            egui::RichText::new(t)
+                .size(11.5)
+                .color(pal.chrome_text_weak),
+        );
     };
     heading(ui, "3D viewport");
     ui_kit::check(ui, &mut core.show_uv_checker_3d, "UV checker")
         .on_hover_text("Checkerboard mapped through the UVs");
     ui_kit::check(ui, &mut core.show_uv_grid_3d, "UV grid")
         .on_hover_text("UV grid lines mapped through the UVs");
-    ui_kit::check(ui, &mut core.renderer.show_world_background, "World background")
-        .on_hover_text("Show the sky / environment behind the model instead of the neutral grey");
+    ui_kit::check(
+        ui,
+        &mut core.renderer.show_world_background,
+        "World background",
+    )
+    .on_hover_text("Show the sky / environment behind the model instead of the neutral grey");
     {
         let mut crisp = core.renderer.crisp_texels();
         if ui_kit::check(ui, &mut crisp, "Pixelated texels")
@@ -1223,7 +1343,8 @@ pub(super) fn apply_layer_op(core: &mut Core, op: LayerOp) {
             } else {
                 (format!("Layer {}", len + 1), [0, 0, 0, 0])
             };
-            mesh.layers.insert(at, crate::io::Layer::blank(name.clone(), w, h, fill));
+            mesh.layers
+                .insert(at, crate::io::Layer::blank(name.clone(), w, h, fill));
             mesh.active_layer = at;
             format!("Added {name}")
         }

@@ -1611,7 +1611,13 @@ fn stamp_texels(
         && brush.sprite.is_some()
     {
         nearest_triangle(&mesh.positions, &mesh.indices, center).and_then(|t| {
-            dab_unwrap(&mesh.positions, &mesh.indices, center, t, radius_world * 1.05)
+            dab_unwrap(
+                &mesh.positions,
+                &mesh.indices,
+                center,
+                t,
+                radius_world * 1.05,
+            )
         })
     } else {
         None
@@ -1713,12 +1719,16 @@ fn stamp_texels(
     // footprint's own outer reach, not the bare radius: a Square dab's
     // corners sit at radius * sqrt(2), and a radius-sized disc cut them off
     // (squares painted as circles).
-    let reach_field: Option<SurfaceUnwrap> = if facing_gate
-        && rect.is_none()
-        && accel.surface_reach
+    let reach_field: Option<SurfaceUnwrap> = if facing_gate && rect.is_none() && accel.surface_reach
     {
         nearest_triangle(&mesh.positions, &mesh.indices, center).and_then(|t| {
-            dab_unwrap(&mesh.positions, &mesh.indices, center, t, footprint_radius * 1.05)
+            dab_unwrap(
+                &mesh.positions,
+                &mesh.indices,
+                center,
+                t,
+                footprint_radius * 1.05,
+            )
         })
     } else {
         None
@@ -1759,7 +1769,10 @@ fn stamp_texels(
     // dabs inside one stroke never reallocate the buffer.
     let mut candidates = accel.candidates.borrow_mut();
     candidates.clear();
-    accel.base.bvh.query(center, footprint_radius, &mut candidates);
+    accel
+        .base
+        .bvh
+        .query(center, footprint_radius, &mut candidates);
 
     for &tri in candidates.iter() {
         let tri = tri as usize;
@@ -2098,9 +2111,7 @@ fn stamp_texels(
                 // Continuous across faces: the dab's unfolded phase field when
                 // this triangle is in it, the per-face frame otherwise.
                 let surface_pt = match (dab_phases, stable_frame) {
-                    (Some(ts), _) => {
-                        ts[0] + (ts[1] - ts[0]) * bb0 + (ts[2] - ts[0]) * bb1
-                    }
+                    (Some(ts), _) => ts[0] + (ts[1] - ts[0]) * bb0 + (ts[2] - ts[0]) * bb1,
                     (None, Some((su, sv))) => Vec2::new(rel.dot(su), rel.dot(sv)),
                     (None, None) => face_local_pt,
                 };
@@ -3414,7 +3425,13 @@ impl SurfaceUnwrap {
     /// chord instead of sampling the pattern origin.
     /// The phase at world point `p` on triangle `tri` (barycentric blend of the
     /// triangle's vertex phases), if the triangle lies in the patch.
-    pub fn phase_at(&self, positions: &[Vec3], indices: &[u32], tri: usize, p: Vec3) -> Option<Vec2> {
+    pub fn phase_at(
+        &self,
+        positions: &[Vec3],
+        indices: &[u32],
+        tri: usize,
+        p: Vec3,
+    ) -> Option<Vec2> {
         let ph = self.tri(tri)?;
         let s = tri * 3;
         let (a, b, c) = (
@@ -3564,7 +3581,9 @@ pub fn surface_unwrap(
         // for every hover refresh).
         let mut near: Vec<u32> = Vec::new();
         if n_tris > 2000 {
-            mesh_accel_for(positions, raw_indices).bvh.query(anchor, radius, &mut near);
+            mesh_accel_for(positions, raw_indices)
+                .bvh
+                .query(anchor, radius, &mut near);
         } else {
             near.extend(0..n_tris as u32);
         }
@@ -3929,7 +3948,11 @@ fn uv_coverage_map(uvs: &[(f32, f32)], indices: &[u32], w: u32, h: u32) -> Vec<u
         ) else {
             continue;
         };
-        let (a, b, c) = (Vec2::new(a.0, a.1), Vec2::new(b.0, b.1), Vec2::new(c.0, c.1));
+        let (a, b, c) = (
+            Vec2::new(a.0, a.1),
+            Vec2::new(b.0, b.1),
+            Vec2::new(c.0, c.1),
+        );
         let lo = a.min(b).min(c);
         let hi = a.max(b).max(c);
         if !(lo.is_finite() && hi.is_finite()) {
@@ -4255,7 +4278,12 @@ fn cached_welded_indices(
             return w.clone();
         }
     }
-    let w = Arc::new(indices.iter().map(|&i| weld[i as usize]).collect::<Vec<u32>>());
+    let w = Arc::new(
+        indices
+            .iter()
+            .map(|&i| weld[i as usize])
+            .collect::<Vec<u32>>(),
+    );
     *slot = Some((key, w.clone()));
     w
 }
@@ -4798,17 +4826,62 @@ mod tests {
             };
             let v = |x: f32, z: f32, y: f32| Vec3::new(x, y, z);
             // Left plate (UV x 0..0.4), right plate (UV x 0.6..1).
-            push_quad(&mut m, [v(-1.0, 0.0, 0.0), v(0.0, 0.0, 0.0), v(0.0, 0.0, 1.0), v(-1.0, 0.0, 1.0)],
-                [(0.0, 1.0), (0.4, 1.0), (0.4, 0.0), (0.0, 0.0)], Vec3::Z);
-            push_quad(&mut m, [v(0.1, 0.0, 0.0), v(1.1, 0.0, 0.0), v(1.1, 0.0, 1.0), v(0.1, 0.0, 1.0)],
-                [(0.6, 1.0), (1.0, 1.0), (1.0, 0.0), (0.6, 0.0)], Vec3::Z);
+            push_quad(
+                &mut m,
+                [
+                    v(-1.0, 0.0, 0.0),
+                    v(0.0, 0.0, 0.0),
+                    v(0.0, 0.0, 1.0),
+                    v(-1.0, 0.0, 1.0),
+                ],
+                [(0.0, 1.0), (0.4, 1.0), (0.4, 0.0), (0.0, 0.0)],
+                Vec3::Z,
+            );
+            push_quad(
+                &mut m,
+                [
+                    v(0.1, 0.0, 0.0),
+                    v(1.1, 0.0, 0.0),
+                    v(1.1, 0.0, 1.0),
+                    v(0.1, 0.0, 1.0),
+                ],
+                [(0.6, 1.0), (1.0, 1.0), (1.0, 0.0), (0.6, 0.0)],
+                Vec3::Z,
+            );
             // Bridge: down from the left plate's edge, across, back up.
-            push_quad(&mut m, [v(0.0, -2.0, 0.0), v(0.0, -2.0, 1.0), v(0.0, 0.0, 1.0), v(0.0, 0.0, 0.0)],
-                [(0.45, 1.0), (0.45, 0.9), (0.5, 0.9), (0.5, 1.0)], Vec3::X);
-            push_quad(&mut m, [v(0.0, -2.0, 0.0), v(0.1, -2.0, 0.0), v(0.1, -2.0, 1.0), v(0.0, -2.0, 1.0)],
-                [(0.45, 0.8), (0.5, 0.8), (0.5, 0.7), (0.45, 0.7)], -Vec3::Z);
-            push_quad(&mut m, [v(0.1, -2.0, 0.0), v(0.1, 0.0, 0.0), v(0.1, 0.0, 1.0), v(0.1, -2.0, 1.0)],
-                [(0.5, 0.6), (0.55, 0.6), (0.55, 0.5), (0.5, 0.5)], -Vec3::X);
+            push_quad(
+                &mut m,
+                [
+                    v(0.0, -2.0, 0.0),
+                    v(0.0, -2.0, 1.0),
+                    v(0.0, 0.0, 1.0),
+                    v(0.0, 0.0, 0.0),
+                ],
+                [(0.45, 1.0), (0.45, 0.9), (0.5, 0.9), (0.5, 1.0)],
+                Vec3::X,
+            );
+            push_quad(
+                &mut m,
+                [
+                    v(0.0, -2.0, 0.0),
+                    v(0.1, -2.0, 0.0),
+                    v(0.1, -2.0, 1.0),
+                    v(0.0, -2.0, 1.0),
+                ],
+                [(0.45, 0.8), (0.5, 0.8), (0.5, 0.7), (0.45, 0.7)],
+                -Vec3::Z,
+            );
+            push_quad(
+                &mut m,
+                [
+                    v(0.1, -2.0, 0.0),
+                    v(0.1, 0.0, 0.0),
+                    v(0.1, 0.0, 1.0),
+                    v(0.1, -2.0, 1.0),
+                ],
+                [(0.5, 0.6), (0.55, 0.6), (0.55, 0.5), (0.5, 0.5)],
+                -Vec3::X,
+            );
             m
         };
         let eye = Vec3::new(0.0, 0.5, 5.0);
@@ -4837,13 +4910,40 @@ mod tests {
 
         let mut plain = build();
         let accel = StampAccel::new(&plain, None);
-        apply_brush_stamp(&mut plain, center, 0.35, eye, dir, None, &brush, Some(&accel), None, None, None);
-        assert!(red_on_right(&plain) > 0, "without surface reach the dab jumps the gap");
+        apply_brush_stamp(
+            &mut plain,
+            center,
+            0.35,
+            eye,
+            dir,
+            None,
+            &brush,
+            Some(&accel),
+            None,
+            None,
+            None,
+        );
+        assert!(
+            red_on_right(&plain) > 0,
+            "without surface reach the dab jumps the gap"
+        );
 
         let mut reach = build();
         let mut accel = StampAccel::new(&reach, None);
         accel.surface_reach = true;
-        apply_brush_stamp(&mut reach, center, 0.35, eye, dir, None, &brush, Some(&accel), None, None, None);
+        apply_brush_stamp(
+            &mut reach,
+            center,
+            0.35,
+            eye,
+            dir,
+            None,
+            &brush,
+            Some(&accel),
+            None,
+            None,
+            None,
+        );
         assert_eq!(red_on_right(&reach), 0, "the far plate must stay clean");
         // ...while the plate under the cursor gets the same paint.
         assert!(red_on_left(&reach) > 0);
@@ -4902,12 +5002,20 @@ mod tests {
                 None,
                 None,
             );
-            m.layers[0].texture.rgba.chunks_exact(4).filter(|p| p[3] > 128).count()
+            m.layers[0]
+                .texture
+                .rgba
+                .chunks_exact(4)
+                .filter(|p| p[3] > 128)
+                .count()
         };
         let (plain, reach) = (painted(false), painted(true));
         // A 1.0 x 1.0 square on a 2 x 2 plane at 128 px: about 64 x 64 texels.
         assert!(plain > 3600, "the square paints its full area ({plain})");
-        assert_eq!(reach, plain, "Stay on surface must not round the square's corners");
+        assert_eq!(
+            reach, plain,
+            "Stay on surface must not round the square's corners"
+        );
     }
 
     #[test]
@@ -8832,7 +8940,11 @@ mod tests {
             let a = i as f32 * 0.731;
             let b = i as f32 * 0.317;
             let origin = Vec3::new(a.cos() * 3.0, (b.sin()) * 2.0, a.sin() * 3.0);
-            let target = Vec3::new((b * 1.3).sin() * 0.5, (a * 0.7).cos() * 0.5, (b * 0.9).cos() * 0.4);
+            let target = Vec3::new(
+                (b * 1.3).sin() * 0.5,
+                (a * 0.7).cos() * 0.5,
+                (b * 0.9).cos() * 0.4,
+            );
             let dir = (target - origin).normalize();
             let mut brute: Option<(f32, usize)> = None;
             for (tri, ix) in m.indices.chunks_exact(3).enumerate() {
@@ -8866,7 +8978,10 @@ mod tests {
         let sphere = MeshData::uv_sphere(1.0, 120, 160);
         let n = sphere.indices.len() / 3;
         assert!(n * sphere.positions.len() > 50_000_000);
-        assert!(mesh_is_convex(&sphere.positions, &sphere.indices).is_some(), "dense sphere is convex");
+        assert!(
+            mesh_is_convex(&sphere.positions, &sphere.indices).is_some(),
+            "dense sphere is convex"
+        );
 
         // The same sphere with a ripple: concave grooves, so not convex.
         let mut bumpy = MeshData::uv_sphere(1.0, 120, 160);
@@ -8874,15 +8989,26 @@ mod tests {
             let k = 1.0 + 0.08 * (p.x * 9.0).sin() * (p.z * 9.0).cos();
             *p *= k;
         }
-        assert!(mesh_is_convex(&bumpy.positions, &bumpy.indices).is_none(), "rippled sphere is not convex");
+        assert!(
+            mesh_is_convex(&bumpy.positions, &bumpy.indices).is_none(),
+            "rippled sphere is not convex"
+        );
 
         // Two separate convex spheres are not one convex body.
         let mut two = MeshData::uv_sphere(1.0, 120, 160);
         let other = MeshData::uv_sphere(1.0, 120, 160);
         let off = two.positions.len() as u32;
-        two.positions.extend(other.positions.iter().map(|p| *p + Vec3::new(5.0, 0.0, 0.0)));
+        two.positions.extend(
+            other
+                .positions
+                .iter()
+                .map(|p| *p + Vec3::new(5.0, 0.0, 0.0)),
+        );
         two.indices.extend(other.indices.iter().map(|i| i + off));
-        assert!(mesh_is_convex(&two.positions, &two.indices).is_none(), "two blobs are not convex");
+        assert!(
+            mesh_is_convex(&two.positions, &two.indices).is_none(),
+            "two blobs are not convex"
+        );
     }
 
     #[test]
@@ -8904,16 +9030,26 @@ mod tests {
             for c in 0..4 {
                 let base = m.positions.len() as u32;
                 for (dx, dy) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
-                    m.positions.push(Vec3::new((c + dx) as f32, (r + dy) as f32, 0.0));
+                    m.positions
+                        .push(Vec3::new((c + dx) as f32, (r + dy) as f32, 0.0));
                     m.normals.push(Vec3::Z);
                     m.uvs.push((0.0, 0.0));
                 }
-                m.indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+                m.indices
+                    .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
             }
         }
         let anchor = Vec3::new(0.25, 0.25, 0.0);
-        let unwrap = surface_unwrap(&m.positions, &m.indices, anchor, Vec3::X, Vec3::Y, 0, f32::INFINITY)
-            .expect("unfolds");
+        let unwrap = surface_unwrap(
+            &m.positions,
+            &m.indices,
+            anchor,
+            Vec3::X,
+            Vec3::Y,
+            0,
+            f32::INFINITY,
+        )
+        .expect("unfolds");
         for (v, p) in m.positions.iter().enumerate() {
             let ph = unwrap.vertex_phase(v as u32).expect("every vertex reached");
             let chord = Vec2::new(p.x - anchor.x, p.y - anchor.y);
@@ -9626,7 +9762,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod stroke_halo_tests {
     use super::*;
@@ -9640,7 +9775,9 @@ mod stroke_halo_tests {
             let [a, b, c] = [t[0] as usize, t[1] as usize, t[2] as usize];
             let uv = |i: usize| Vec2::new(m.uvs[i].0, m.uvs[i].1);
             uv_barycentric(p, uv(a), uv(b), uv(c)).map(|(wb, wc)| {
-                m.positions[a] + (m.positions[b] - m.positions[a]) * wb + (m.positions[c] - m.positions[a]) * wc
+                m.positions[a]
+                    + (m.positions[b] - m.positions[a]) * wb
+                    + (m.positions[c] - m.positions[a]) * wc
             })
         })
     }
@@ -9654,11 +9791,21 @@ mod stroke_halo_tests {
         let mut m = MeshData::uv_sphere(1.0, 12, 16);
         m.layers.push(crate::io::Layer::new(
             "L",
-            TextureData { width: res, height: res, rgba: vec![0; (res * res * 4) as usize] },
+            TextureData {
+                width: res,
+                height: res,
+                rgba: vec![0; (res * res * 4) as usize],
+            },
         ));
         let eye = Vec3::new(0.0, 0.0, 4.0);
         let r = 0.08;
-        let style = BrushStyle { shape: BrushShape::Round, sprite: None, rotation: 0.0, flip_x: false, flip_y: false };
+        let style = BrushStyle {
+            shape: BrushShape::Round,
+            sprite: None,
+            rotation: 0.0,
+            flip_x: false,
+            flip_y: false,
+        };
         let accel = StampAccel::new(&m, None);
         let mut stroke_alpha = vec![0u8; (res * res) as usize];
         let centers: Vec<Vec3> = (0..8)
@@ -9671,8 +9818,19 @@ mod stroke_halo_tests {
         assert_eq!(centers.len(), 8);
         for c in &centers {
             apply_stamp_with(
-                &mut m, *c, r, eye, (*c - eye).normalize(), [0, 0, 255, 255], 1.0, 0.5,
-                StampMode::Paint, &style, Some(&accel), false, Some(&mut stroke_alpha),
+                &mut m,
+                *c,
+                r,
+                eye,
+                (*c - eye).normalize(),
+                [0, 0, 255, 255],
+                1.0,
+                0.5,
+                StampMode::Paint,
+                &style,
+                Some(&accel),
+                false,
+                Some(&mut stroke_alpha),
             );
         }
         let tex = &m.layers[0].texture;
@@ -9685,8 +9843,15 @@ mod stroke_halo_tests {
                 }
                 painted += 1;
                 let p = world_of_texel(&m, x, y, res, res).expect("sphere UVs cover the square");
-                let d = centers.iter().map(|c| (p - *c).length()).fold(f32::MAX, f32::min);
-                assert!(d <= r + 1.5 * texel_world, "texel ({x},{y}) painted {:.2}x the radius away", d / r);
+                let d = centers
+                    .iter()
+                    .map(|c| (p - *c).length())
+                    .fold(f32::MAX, f32::min);
+                assert!(
+                    d <= r + 1.5 * texel_world,
+                    "texel ({x},{y}) painted {:.2}x the radius away",
+                    d / r
+                );
             }
         }
         assert!(painted > 500, "the stroke paints ({painted} texels)");
@@ -9703,7 +9868,12 @@ mod island_mask_edge_tests {
         // column, and the half-texel bias of `uv_barycentric` used to accept
         // the texel one past them (index out of bounds -> abort).
         let mut mesh = MeshData {
-            positions: vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(0.0, 1.0, 0.0)],
+            positions: vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(1.0, 1.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+            ],
             normals: vec![Vec3::Z; 4],
             uvs: vec![(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
             indices: vec![0, 1, 2, 0, 2, 3],
@@ -9714,6 +9884,8 @@ mod island_mask_edge_tests {
         let m = uv_island_mask(&mesh, (0.5, 0.5)).expect("on the mesh");
         assert!(m.contains(0, 0) && m.contains(1023, 1023));
         mesh.layers[0] = crate::io::Layer::blank("Base", 64, 64, [255; 4]);
-        assert!(uv_island_mask(&mesh, (0.99, 0.99)).unwrap().contains(63, 63));
+        assert!(uv_island_mask(&mesh, (0.99, 0.99))
+            .unwrap()
+            .contains(63, 63));
     }
 }

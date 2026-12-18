@@ -1510,7 +1510,11 @@ impl Renderer {
         full_w: u32,
         full_h: u32,
     ) -> bool {
-        let targets = [&self.material_texture, &self.height_texture, &self.extras_texture];
+        let targets = [
+            &self.material_texture,
+            &self.height_texture,
+            &self.extras_texture,
+        ];
         if targets.iter().any(|t| {
             t.as_ref()
                 .is_none_or(|t| t.width() != full_w || t.height() != full_h)
@@ -1802,7 +1806,14 @@ impl Renderer {
             let bx1 = x1.div_ceil(2).clamp(bx0 + 1, dw);
             let by1 = y1.div_ceil(2).clamp(by0 + 1, dh);
             let (prev, rest) = self.texture_mips.split_at_mut(level);
-            downsample_block(&prev[level - 1], sw, sh, &mut rest[0], dw, (bx0, by0, bx1, by1));
+            downsample_block(
+                &prev[level - 1],
+                sw,
+                sh,
+                &mut rest[0],
+                dw,
+                (bx0, by0, bx1, by1),
+            );
             let (bw, bh) = (bx1 - bx0, by1 - by0);
             let mut block = Vec::with_capacity((bw * bh * 4) as usize);
             for row in by0..by1 {
@@ -1814,7 +1825,11 @@ impl Renderer {
                 wgpu::TexelCopyTextureInfo {
                     texture,
                     mip_level: level as u32,
-                    origin: wgpu::Origin3d { x: bx0, y: by0, z: 0 },
+                    origin: wgpu::Origin3d {
+                        x: bx0,
+                        y: by0,
+                        z: 0,
+                    },
                     aspect: wgpu::TextureAspect::All,
                 },
                 &padded,
@@ -2099,7 +2114,10 @@ impl Renderer {
             // the fragment stays on the analytical anchor-plane path.
             let phases = bo.phases.as_deref().map_or(&[][..], |v| &v[..]);
             let phase_active = if phases.len() >= 8 {
-                let mut last = self.uploaded_phases.lock().unwrap_or_else(|e| e.into_inner());
+                let mut last = self
+                    .uploaded_phases
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 let same = match (&bo.phases, last.as_ref()) {
                     (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
                     _ => false,

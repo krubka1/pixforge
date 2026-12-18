@@ -15,11 +15,17 @@ pub(super) fn tool_tab_ui(ui: &mut Ui, core: &mut Core) {
     match tool {
         2 => {
             panel(ui, "tool_fill", "Fill", true, |ui| {
-                prop_field(ui, "Tolerance", &mut core.fill_tolerance, 0.0..=1.0, Fmt::pct())
-                    .on_hover_text(
-                        "How different a texel may be from the clicked color and still fill. \
+                prop_field(
+                    ui,
+                    "Tolerance",
+                    &mut core.fill_tolerance,
+                    0.0..=1.0,
+                    Fmt::pct(),
+                )
+                .on_hover_text(
+                    "How different a texel may be from the clicked color and still fill. \
                          0% = exact match; raise it to flood soft gradients and anti-aliased edges",
-                    );
+                );
             });
             return;
         }
@@ -41,8 +47,14 @@ pub(super) fn tool_tab_ui(ui: &mut Ui, core: &mut Core) {
     panel(ui, "tool_brush", "Brush", true, |ui| {
         prop_row(ui, "Brush", |ui| brush_button(ui, core));
         if tool != 4 {
-            prop_field(ui, "Spacing", &mut core.brush.spacing, 0.0..=200.0, Fmt::px())
-                .on_hover_text("0 = continuous stroke. Higher = gaps of this many pixels between dabs");
+            prop_field(
+                ui,
+                "Spacing",
+                &mut core.brush.spacing,
+                0.0..=200.0,
+                Fmt::px(),
+            )
+            .on_hover_text("0 = continuous stroke. Higher = gaps of this many pixels between dabs");
         }
         prop_check(ui, &mut core.brush.accumulate, "Build-up").on_hover_text(
             "On: overlapping dabs in one stroke keep adding paint.\n\
@@ -76,8 +88,14 @@ pub(super) fn tool_tab_ui(ui: &mut Ui, core: &mut Core) {
         if !is_texture {
             ui_kit::hint(ui, "These apply to texture brush tips (Grain).");
         }
-        prop_field(ui, "Scale", &mut core.brush.texture_scale, 0.25..=4.0, Fmt::num(2).log())
-            .on_hover_text("Size of one texture repeat. Bigger = fewer, larger repeats");
+        prop_field(
+            ui,
+            "Scale",
+            &mut core.brush.texture_scale,
+            0.25..=4.0,
+            Fmt::num(2).log(),
+        )
+        .on_hover_text("Size of one texture repeat. Bigger = fewer, larger repeats");
         let mut locked = core.brush.texture_locked;
         if prop_check(ui, &mut locked, "Lock scale to radius")
             .on_hover_text("Keep the pattern the same size when you resize the brush")
@@ -93,8 +111,16 @@ pub(super) fn tool_tab_ui(ui: &mut Ui, core: &mut Core) {
                 ui,
                 &mut core.brush.pattern_lock,
                 &[
-                    (crate::brush::PatternLock::Aligned, "Glued", "The pattern stays fixed while you drag (no smearing)"),
-                    (crate::brush::PatternLock::Dab, "Stamp", "Every dab re-centers the pattern (rubber stamp)"),
+                    (
+                        crate::brush::PatternLock::Aligned,
+                        "Glued",
+                        "The pattern stays fixed while you drag (no smearing)",
+                    ),
+                    (
+                        crate::brush::PatternLock::Dab,
+                        "Stamp",
+                        "Every dab re-centers the pattern (rubber stamp)",
+                    ),
                 ],
             );
         });
@@ -114,9 +140,11 @@ pub(super) fn tool_tab_ui(ui: &mut Ui, core: &mut Core) {
             core.brush.rotation = deg.to_radians();
         }
         prop_row(ui, "Mirror", |ui| {
-            ui_kit::check(ui, &mut core.brush.flip_x, "X").on_hover_text("Mirror the stamp horizontally");
+            ui_kit::check(ui, &mut core.brush.flip_x, "X")
+                .on_hover_text("Mirror the stamp horizontally");
             ui.add_space(8.0);
-            ui_kit::check(ui, &mut core.brush.flip_y, "Y").on_hover_text("Mirror the stamp vertically");
+            ui_kit::check(ui, &mut core.brush.flip_y, "Y")
+                .on_hover_text("Mirror the stamp vertically");
         });
     });
 }
@@ -153,7 +181,10 @@ fn material_panel(ui: &mut Ui, core: &mut Core) {
                 CELL * 0.5 - 7.0,
                 egui::Color32::from_rgb(c[0], c[1], c[2]),
             );
-            if resp.on_hover_text("Colour: paint the brush colour").clicked() {
+            if resp
+                .on_hover_text("Colour: paint the brush colour")
+                .clicked()
+            {
                 pick = Some(None);
             }
         });
@@ -279,7 +310,9 @@ pub(super) fn brush_button(ui: &mut Ui, core: &mut Core) {
     let pal = UiPalette::of(ui);
     let name = current_brush_name(core);
     let font = egui::FontId::proportional(ui_kit::FONT);
-    let galley = ui.painter().layout_no_wrap(format!("{name}  ⏷"), font, pal.chrome_text);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(format!("{name}  ⏷"), font, pal.chrome_text);
     let size = egui::vec2(22.0 + 6.0 + galley.size().x + 12.0, ui_kit::ROW_H);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
     let popup_open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
@@ -327,9 +360,17 @@ pub(super) fn color_button(ui: &mut Ui, core: &mut Core) {
         egui::vec2(14.0, 14.0),
     );
     let prim_rect = egui::Rect::from_min_size(rect.min, egui::vec2(30.0, ui_kit::ROW_H));
-    let hover_sec = resp.hover_pos().is_some_and(|p| sec_rect.contains(p) && !prim_rect.contains(p));
+    let hover_sec = resp
+        .hover_pos()
+        .is_some_and(|p| sec_rect.contains(p) && !prim_rect.contains(p));
     ui_kit::paint_swatch(ui, sec_rect, core.secondary_color, false, hover_sec);
-    ui_kit::paint_swatch(ui, prim_rect, core.brush.color, false, resp.hovered() && !hover_sec);
+    ui_kit::paint_swatch(
+        ui,
+        prim_rect,
+        core.brush.color,
+        false,
+        resp.hovered() && !hover_sec,
+    );
     let _ = pal;
     let swap_key = core.shortcuts.get(ShortcutAction::SwapColors).label();
     let clicked_sec = resp.clicked() && hover_sec;
@@ -348,11 +389,11 @@ pub(super) fn color_button(ui: &mut Ui, core: &mut Core) {
         .width(250.0)
         .gap(4.0)
         .show(|ui| {
-        ui.set_width(250.0);
-        color_picker_ui(ui, core);
-        ui.add_space(6.0);
-        palette_swatches_ui(ui, core);
-    });
+            ui.set_width(250.0);
+            color_picker_ui(ui, core);
+            ui.add_space(6.0);
+            palette_swatches_ui(ui, core);
+        });
 }
 
 // ---------------------------------------------------------------- Color page
@@ -373,7 +414,9 @@ pub(super) fn color_tab_ui(ui: &mut Ui, core: &mut Core) {
             }
         });
     });
-    panel(ui, "color_palette", "Palette", true, |ui| palette_ui(ui, core));
+    panel(ui, "color_palette", "Palette", true, |ui| {
+        palette_ui(ui, core)
+    });
 }
 
 /// Color picker + hex entry for the primary color.
@@ -486,7 +529,9 @@ pub(super) fn palette_swatches_ui(ui: &mut Ui, core: &mut Core) -> bool {
             .on_hover_text("Add the current color to this palette");
         if add.clicked() {
             record_palette(core);
-            core.palettes[core.active_palette].colors.push(core.brush.color);
+            core.palettes[core.active_palette]
+                .colors
+                .push(core.brush.color);
             core.status = format!("Added {} to the palette", ui_kit::hex_of(core.brush.color));
             dirty = true;
         }
@@ -511,7 +556,11 @@ pub(super) fn palette_swatches_ui(ui: &mut Ui, core: &mut Core) -> bool {
 /// Active layer: blend + opacity, then its surface material.
 pub(super) fn layer_props_ui(ui: &mut Ui, core: &mut Core) {
     let Some(mesh) = core.mesh.as_mut() else {
-        ui_kit::empty_state(ui, "No model loaded", "Open a .gltf / .glb to start painting.");
+        ui_kit::empty_state(
+            ui,
+            "No model loaded",
+            "Open a .gltf / .glb to start painting.",
+        );
         ui.vertical_centered(|ui| {
             if ui_kit::button(ui, "Open Model…", ui_kit::Btn::Accent).clicked() {
                 core.command = Some(AppCommand::OpenModel);
@@ -587,7 +636,10 @@ pub(super) fn layer_props_ui(ui: &mut Ui, core: &mut Core) {
     panel(ui, "layer_tools", "Layer Tools", false, |ui| {
         ui.horizontal(|ui| {
             let w = (ui.available_width() - 6.0) / 2.0;
-            for (op, label) in [(LayerOp::FlipX, "Flip Horizontally"), (LayerOp::FlipY, "Flip Vertically")] {
+            for (op, label) in [
+                (LayerOp::FlipX, "Flip Horizontally"),
+                (LayerOp::FlipY, "Flip Vertically"),
+            ] {
                 if ui
                     .add_enabled_ui(super::shell::layer_op_enabled(core, op), |ui| {
                         ui_kit::button_sized(ui, label, w, ui_kit::Btn::Normal)
@@ -600,7 +652,9 @@ pub(super) fn layer_props_ui(ui: &mut Ui, core: &mut Core) {
             }
         });
         if ui
-            .add_enabled_ui(!locked, |ui| ui_kit::wide_button(ui, "Import Image to Layer…"))
+            .add_enabled_ui(!locked, |ui| {
+                ui_kit::wide_button(ui, "Import Image to Layer…")
+            })
             .inner
             .on_hover_text("Fit a PNG/JPG onto this layer")
             .clicked()
@@ -634,8 +688,7 @@ pub(super) fn apply_mask_op(core: &mut Core, op: MaskOp) {
     let Some(layer) = mesh.layers.get(li) else {
         return;
     };
-    if layer.locked || (layer.mask.is_none() && !matches!(op, MaskOp::Add(_) | MaskOp::Generate))
-    {
+    if layer.locked || (layer.mask.is_none() && !matches!(op, MaskOp::Add(_) | MaskOp::Generate)) {
         return;
     }
     if op == MaskOp::Generate && maps.is_none() {
@@ -656,7 +709,12 @@ pub(super) fn apply_mask_op(core: &mut Core, op: MaskOp) {
         }
         MaskOp::Toggle => {
             layer.mask_enabled = !layer.mask_enabled;
-            if layer.mask_enabled { "Mask on" } else { "Mask bypassed" }.to_string()
+            if layer.mask_enabled {
+                "Mask on"
+            } else {
+                "Mask bypassed"
+            }
+            .to_string()
         }
         MaskOp::Invert => {
             layer.invert_mask();
@@ -675,13 +733,8 @@ pub(super) fn apply_mask_op(core: &mut Core, op: MaskOp) {
         MaskOp::Generate => {
             let maps = maps.expect("checked above");
             let (w, h) = (layer.texture.width, layer.texture.height);
-            let values = crate::smart::mask_values(
-                &[generator.term],
-                &generator.breakup,
-                &maps,
-                w,
-                h,
-            );
+            let values =
+                crate::smart::mask_values(&[generator.term], &generator.breakup, &maps, w, h);
             layer.set_mask_from_values(&values);
             core.edit_mask = true;
             format!("Generated a {} mask", generator.term.source.name())
@@ -697,7 +750,11 @@ pub(super) fn apply_mask_op(core: &mut Core, op: MaskOp) {
 /// The active layer's mask: add, target, bypass, invert, apply, and the
 /// smart-mask generator that fills it from the baked mesh maps.
 fn mask_ui(ui: &mut Ui, core: &mut Core) {
-    let Some(layer) = core.mesh.as_ref().and_then(|m| m.layers.get(m.active_layer)) else {
+    let Some(layer) = core
+        .mesh
+        .as_ref()
+        .and_then(|m| m.layers.get(m.active_layer))
+    else {
         return;
     };
     let (has_mask, enabled, locked) = (layer.mask.is_some(), layer.mask_enabled, layer.locked);
@@ -731,8 +788,16 @@ fn mask_ui(ui: &mut Ui, core: &mut Core) {
                         ui,
                         &mut core.edit_mask,
                         &[
-                            (false, "Layer", "Brush, eraser and fill edit the layer's paint"),
-                            (true, "Mask", "Brush reveals, eraser hides, fill reveals a region"),
+                            (
+                                false,
+                                "Layer",
+                                "Brush, eraser and fill edit the layer's paint",
+                            ),
+                            (
+                                true,
+                                "Mask",
+                                "Brush reveals, eraser hides, fill reveals a region",
+                            ),
                         ],
                     );
                 });
@@ -795,16 +860,28 @@ fn smart_mask_ui(ui: &mut Ui, core: &mut Core, op: &mut Option<MaskOp>) {
     prop_field(ui, "Breakup", &mut g.breakup.amount, 0.0..=1.0, Fmt::num(2))
         .on_hover_text("How much world-space noise eats into the mask");
     ui.add_enabled_ui(g.breakup.amount > 0.0, |ui| {
-        prop_field(ui, "Noise scale", &mut g.breakup.scale, 0.5..=64.0, Fmt::num(1).log());
+        prop_field(
+            ui,
+            "Noise scale",
+            &mut g.breakup.scale,
+            0.5..=64.0,
+            Fmt::num(1).log(),
+        );
         prop_row(ui, "Seed", |ui| {
             ui.add(egui::DragValue::new(&mut g.breakup.seed));
         });
     });
     ui.add_space(2.0);
     if let Some(job) = core.smart.job.as_ref() {
-        ui_kit::hint(ui, &format!("Baking mesh maps… {:.0}%", job.progress.fraction() * 100.0));
+        ui_kit::hint(
+            ui,
+            &format!("Baking mesh maps… {:.0}%", job.progress.fraction() * 100.0),
+        );
     } else if core.smart.maps.is_none() {
-        ui_kit::hint(ui, "Smart masks read the baked mesh maps (AO, curvature, …).");
+        ui_kit::hint(
+            ui,
+            "Smart masks read the baked mesh maps (AO, curvature, …).",
+        );
         if ui_kit::wide_button(ui, "Bake Mesh Maps").clicked() {
             start_bake(core, false);
         }
@@ -856,13 +933,14 @@ fn material_ui(ui: &mut Ui, core: &mut Core) {
                 ("Metal", (0.35, 1.0, 0.0, 1.0)),
                 ("Cold Metal", (0.25, 1.0, 0.1, 1.0)),
             ];
-            let current = presets
-                .iter()
-                .position(|(_, v)| *v == (s.0, s.1, s.2, s.3));
+            let current = presets.iter().position(|(_, v)| *v == (s.0, s.1, s.2, s.3));
             let mut pick = current.unwrap_or(usize::MAX);
             prop_row(ui, "Preset", |ui| {
-                let opts: Vec<(usize, &str)> =
-                    presets.iter().enumerate().map(|(i, (n, _))| (i, *n)).collect();
+                let opts: Vec<(usize, &str)> = presets
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (n, _))| (i, *n))
+                    .collect();
                 if ui_kit::segmented(ui, &mut pick, &opts) {
                     let (name, (r, m, e, ao)) = presets[pick];
                     s.0 = r;
@@ -873,7 +951,13 @@ fn material_ui(ui: &mut Ui, core: &mut Core) {
                     core.status = format!("Surface preset: {name}");
                 }
             });
-            started |= track(prop_field(ui, "Roughness", &mut s.0, 0.03..=1.0, Fmt::num(2).log()));
+            started |= track(prop_field(
+                ui,
+                "Roughness",
+                &mut s.0,
+                0.03..=1.0,
+                Fmt::num(2).log(),
+            ));
             started |= track(prop_field(ui, "Metallic", &mut s.1, 0.0..=1.0, Fmt::num(2)));
             started |= track(
                 prop_field(ui, "Occlusion", &mut s.3, 0.0..=1.0, Fmt::num(2))
@@ -882,8 +966,9 @@ fn material_ui(ui: &mut Ui, core: &mut Core) {
         });
         panel(ui, "mat_emission", "Emission", false, |ui| {
             started |= track(
-                prop_field(ui, "Strength", &mut s.2, 0.0..=3.0, Fmt::num(2))
-                    .on_hover_text("How brightly this layer's paint glows, in the colour you painted"),
+                prop_field(ui, "Strength", &mut s.2, 0.0..=3.0, Fmt::num(2)).on_hover_text(
+                    "How brightly this layer's paint glows, in the colour you painted",
+                ),
             );
         });
         panel(ui, "mat_relief", "Relief & Coat", false, |ui| {
@@ -895,9 +980,27 @@ fn material_ui(ui: &mut Ui, core: &mut Core) {
                 prop_field(ui, "Bump", &mut s.5, 0.0..=8.0, Fmt::num(2))
                     .on_hover_text("How sharply the height bends the lighting"),
             );
-            started |= track(prop_field(ui, "Clearcoat", &mut s.6, 0.0..=1.0, Fmt::num(2)));
-            started |= track(prop_field(ui, "Coat Roughness", &mut s.7, 0.1..=1.0, Fmt::num(2).log()));
-            started |= track(prop_field(ui, "Specular IOR", &mut s.8, 1.0..=2.5, Fmt::num(2)));
+            started |= track(prop_field(
+                ui,
+                "Clearcoat",
+                &mut s.6,
+                0.0..=1.0,
+                Fmt::num(2),
+            ));
+            started |= track(prop_field(
+                ui,
+                "Coat Roughness",
+                &mut s.7,
+                0.1..=1.0,
+                Fmt::num(2).log(),
+            ));
+            started |= track(prop_field(
+                ui,
+                "Specular IOR",
+                &mut s.8,
+                1.0..=2.5,
+                Fmt::num(2),
+            ));
         });
     });
 
@@ -979,7 +1082,10 @@ pub(super) fn brush_library_ui(ui: &mut Ui, core: &mut Core, card: f32, max_h: f
         core.brush_filter = "All".to_string();
     }
     if let Some(err) = core.brushes.last_error.clone() {
-        ui.colored_label(pal.warn, egui::RichText::new(format!("Skipped: {err}")).small());
+        ui.colored_label(
+            pal.warn,
+            egui::RichText::new(format!("Skipped: {err}")).small(),
+        );
     }
     ui.add_space(2.0);
 
@@ -1004,8 +1110,11 @@ pub(super) fn brush_library_ui(ui: &mut Ui, core: &mut Core, card: f32, max_h: f
             let img = brush_thumb_image(&core.brushes.entries[i].sprite);
             core.brush_thumbs.insert(
                 i,
-                ui.ctx()
-                    .load_texture(format!("brush_thumb_{i}"), img, egui::TextureOptions::LINEAR),
+                ui.ctx().load_texture(
+                    format!("brush_thumb_{i}"),
+                    img,
+                    egui::TextureOptions::LINEAR,
+                ),
             );
         }
     }
@@ -1020,7 +1129,11 @@ pub(super) fn brush_library_ui(ui: &mut Ui, core: &mut Core, card: f32, max_h: f
                 ui_kit::empty_state(
                     ui,
                     "No brushes match",
-                    if needle.is_empty() { "This category is empty." } else { "Try another search." },
+                    if needle.is_empty() {
+                        "This category is empty."
+                    } else {
+                        "Try another search."
+                    },
                 );
                 return;
             }
@@ -1066,7 +1179,11 @@ pub(super) fn brush_library_ui(ui: &mut Ui, core: &mut Core, card: f32, max_h: f
                     let galley = p.layout_no_wrap(
                         entry.name.clone(),
                         egui::FontId::proportional(11.0),
-                        if selected { egui::Color32::WHITE } else { pal.chrome_text },
+                        if selected {
+                            egui::Color32::WHITE
+                        } else {
+                            pal.chrome_text
+                        },
                     );
                     let x = text_rect.center().x - galley.size().x.min(text_rect.width()) / 2.0;
                     ui.painter_at(text_rect).galley(
@@ -1088,7 +1205,11 @@ pub(super) fn brush_library_ui(ui: &mut Ui, core: &mut Core, card: f32, max_h: f
         apply_brush(core, i);
         core.status = format!(
             "Brush: {}",
-            core.brushes.entries.get(i).map(|e| e.name.as_str()).unwrap_or("?")
+            core.brushes
+                .entries
+                .get(i)
+                .map(|e| e.name.as_str())
+                .unwrap_or("?")
         );
     }
 }
@@ -1102,14 +1223,32 @@ pub(super) fn lighting_ui(ui: &mut Ui, core: &mut Core) {
         prop_check(ui, &mut m.sun_enabled, "Enabled")
             .on_hover_text("Off = the sky alone lights the model");
         ui.add_enabled_ui(m.sun_enabled, |ui| {
-            prop_field(ui, "Elevation", &mut m.sun_elevation, -89.9..=89.9, Fmt::num(1).suffix("°"));
+            prop_field(
+                ui,
+                "Elevation",
+                &mut m.sun_elevation,
+                -89.9..=89.9,
+                Fmt::num(1).suffix("°"),
+            );
             prop_field(ui, "Direction", &mut m.sun_azimuth, 0.0..=360.0, Fmt::deg());
-            prop_field(ui, "Intensity", &mut m.sun_intensity, 0.0..=8.0, Fmt::num(2));
+            prop_field(
+                ui,
+                "Intensity",
+                &mut m.sun_intensity,
+                0.0..=8.0,
+                Fmt::num(2),
+            );
             prop_row(ui, "Color", |ui| {
                 ui.color_edit_button_rgb(&mut m.sun_color);
             });
-            prop_field(ui, "Shadow Fill", &mut m.fill_intensity, 0.0..=1.5, Fmt::num(2))
-                .on_hover_text("Soft light from the camera that keeps shadowed areas readable");
+            prop_field(
+                ui,
+                "Shadow Fill",
+                &mut m.fill_intensity,
+                0.0..=1.5,
+                Fmt::num(2),
+            )
+            .on_hover_text("Soft light from the camera that keeps shadowed areas readable");
         });
     });
     panel(ui, "light_sky", "Sky", true, |ui| {
@@ -1127,7 +1266,13 @@ pub(super) fn lighting_ui(ui: &mut Ui, core: &mut Core) {
         }
         prop_field(ui, "Strength", &mut m.env_intensity, 0.0..=2.0, Fmt::num(2));
         prop_field(ui, "Rotation", &mut m.env_rotation, 0.0..=360.0, Fmt::deg());
-        prop_field(ui, "Exposure", &mut m.exposure, 0.1..=4.0, Fmt::num(2).log());
+        prop_field(
+            ui,
+            "Exposure",
+            &mut m.exposure,
+            0.1..=4.0,
+            Fmt::num(2).log(),
+        );
         ui_kit::hint(ui, "Load an HDRI via File › Import › Environment.");
     });
     panel(ui, "light_relief", "Relief Preview", false, |ui| {
@@ -1217,7 +1362,11 @@ fn palette_menu(ui: &mut Ui, core: &mut Core, selected: &mut usize, dirty: &mut 
     let armed = |core: &Core, id| core.palette_confirm.as_ref().is_some_and(|(a, _)| *a == id);
     let clear_armed = armed(core, PALETTE_CONFIRM_CLEAR);
     if ui
-        .button(if clear_armed { "Clear colors — click again" } else { "Clear colors" })
+        .button(if clear_armed {
+            "Clear colors — click again"
+        } else {
+            "Clear colors"
+        })
         .clicked()
     {
         if clear_armed {
@@ -1235,7 +1384,11 @@ fn palette_menu(ui: &mut Ui, core: &mut Core, selected: &mut usize, dirty: &mut 
     if ui
         .add_enabled(
             core.palettes.len() > 1,
-            egui::Button::new(if del_armed { "Delete palette — click again" } else { "Delete palette" }),
+            egui::Button::new(if del_armed {
+                "Delete palette — click again"
+            } else {
+                "Delete palette"
+            }),
         )
         .clicked()
     {
@@ -1264,4 +1417,3 @@ fn open_in_file_manager(path: &std::path::Path) {
     let cmd = "xdg-open";
     let _ = std::process::Command::new(cmd).arg(path).spawn();
 }
-

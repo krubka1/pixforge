@@ -24,7 +24,12 @@ impl LayerThumbs {
     /// Rebuilds the thumbnails when the layers changed (`generation` is the app's
     /// preview generation), at most every `MIN_INTERVAL` unless the layer
     /// count changed.
-    pub(super) fn refresh(&mut self, ctx: &egui::Context, generation: u64, layers: &[crate::io::Layer]) {
+    pub(super) fn refresh(
+        &mut self,
+        ctx: &egui::Context,
+        generation: u64,
+        layers: &[crate::io::Layer],
+    ) {
         let key = (generation, layers.len());
         if self.built_for == Some(key) {
             return;
@@ -98,7 +103,12 @@ fn sample(tex: &TextureData, mask: bool) -> ColorImage {
 
 /// Draws a thumbnail over a small checkerboard (so transparent paint reads
 /// as transparent), clipped to rounded corners.
-pub(super) fn draw(painter: &egui::Painter, rect: egui::Rect, tex: Option<&TextureHandle>, dark: bool) {
+pub(super) fn draw(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    tex: Option<&TextureHandle>,
+    dark: bool,
+) {
     let (a, b) = if dark {
         (egui::Color32::from_gray(58), egui::Color32::from_gray(44))
     } else {

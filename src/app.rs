@@ -8,10 +8,10 @@ mod canvas2d;
 use canvas2d::Canvas2D;
 mod decals;
 mod live;
-mod thumbs;
-mod uvfix;
 mod panels;
 mod shell;
+mod thumbs;
+mod uvfix;
 
 use crate::io::MeshData;
 use crate::render::{Camera, Renderer, ViewportTextures};
@@ -351,7 +351,11 @@ fn ensure_paint_layer(core: &mut Core) {
         .layers
         .first()
         .map_or((res, res), |l| (l.texture.width, l.texture.height));
-    let at = if mesh.layers.is_empty() { 0 } else { active + 1 };
+    let at = if mesh.layers.is_empty() {
+        0
+    } else {
+        active + 1
+    };
     match core.paint_material.and_then(crate::materials::find) {
         Some(mat) => {
             if active_material.as_deref() == Some(mat.name) {
@@ -371,10 +375,14 @@ fn ensure_paint_layer(core: &mut Core) {
             }
             core.history.record(snapshot_of(mesh));
             let name = format!("Layer {}", mesh.layers.len() + 1);
-            mesh.layers.insert(at, crate::io::Layer::blank(name.clone(), w, h, [0, 0, 0, 0]));
+            mesh.layers.insert(
+                at,
+                crate::io::Layer::blank(name.clone(), w, h, [0, 0, 0, 0]),
+            );
             mesh.active_layer = at;
             core.edit_mask = false;
-            core.status = format!("Added {name} for colour paint (material layers hold only their material)");
+            core.status =
+                format!("Added {name} for colour paint (material layers hold only their material)");
         }
     }
     core.stroke = None;
@@ -1189,9 +1197,18 @@ fn install_fonts(ctx: &egui::Context) {
         family.insert(0, "noto_sans".to_owned());
         family.insert(0, "inter_text".to_owned());
     }
-    let mut display = vec!["inter_display".to_owned(), "inter_text".to_owned(), "noto_sans".to_owned()];
+    let mut display = vec![
+        "inter_display".to_owned(),
+        "inter_text".to_owned(),
+        "noto_sans".to_owned(),
+    ];
     if let Some(rest) = fonts.families.get(&egui::FontFamily::Proportional) {
-        display.extend(rest.iter().filter(|f| !display.contains(f)).cloned().collect::<Vec<_>>());
+        display.extend(
+            rest.iter()
+                .filter(|f| !display.contains(f))
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
     }
     fonts
         .families
@@ -1233,11 +1250,20 @@ fn apply_theme(ctx: &egui::Context, pref: ThemePref) {
         style.interaction.tooltip_delay = 0.45;
         use egui::{FontFamily, FontId, TextStyle};
         style.text_styles = [
-            (TextStyle::Small, FontId::new(11.0, FontFamily::Proportional)),
+            (
+                TextStyle::Small,
+                FontId::new(11.0, FontFamily::Proportional),
+            ),
             (TextStyle::Body, FontId::new(12.5, FontFamily::Proportional)),
-            (TextStyle::Button, FontId::new(12.5, FontFamily::Proportional)),
+            (
+                TextStyle::Button,
+                FontId::new(12.5, FontFamily::Proportional),
+            ),
             (TextStyle::Heading, display_font(14.0)),
-            (TextStyle::Monospace, FontId::new(12.0, FontFamily::Monospace)),
+            (
+                TextStyle::Monospace,
+                FontId::new(12.0, FontFamily::Monospace),
+            ),
         ]
         .into();
     });
@@ -1928,10 +1954,12 @@ fn icon_button(
     // The hit area carries its own padding, so neighbouring icon buttons
     // never touch and the hover backdrop stays inside the button.
     let pad = 5.0;
-    let (cell, mut resp) = ui.allocate_exact_size(egui::vec2(size + pad * 2.0, size + pad * 2.0), sense);
+    let (cell, mut resp) =
+        ui.allocate_exact_size(egui::vec2(size + pad * 2.0, size + pad * 2.0), sense);
     let rect = egui::Rect::from_center_size(cell.center(), egui::vec2(size, size));
     if enabled && resp.hovered() {
-        ui.painter().rect_filled(cell, 5.0, ui.visuals().widgets.hovered.weak_bg_fill);
+        ui.painter()
+            .rect_filled(cell, 5.0, ui.visuals().widgets.hovered.weak_bg_fill);
     }
     ui.painter().image(
         tex.id(),
@@ -2080,8 +2108,7 @@ impl PixForgeApp {
             doc_name: None,
             command: None,
             project_path: None,
-            status: "Ready — File › Open Model to paint your own model"
-                .to_string(),
+            status: "Ready — File › Open Model to paint your own model".to_string(),
         };
         core.recovery_prompt = core.autosave.has_recovery();
 
@@ -2371,7 +2398,6 @@ impl PixForgeApp {
             log::warn!("failed to save UI config to {}: {e}", path.display());
         }
     }
-
 }
 
 /// The last path component, for display (`C:\a\b.glb` and `/a/b.glb` → `b.glb`).
@@ -3066,7 +3092,11 @@ fn prefs_ui(ui: &mut Ui, core: &mut Core) {
                     egui::Align2::LEFT_CENTER,
                     label,
                     egui::FontId::proportional(ui_kit::FONT),
-                    if active { egui::Color32::WHITE } else { pal.chrome_text },
+                    if active {
+                        egui::Color32::WHITE
+                    } else {
+                        pal.chrome_text
+                    },
                 );
                 if resp.clicked() {
                     core.prefs_tab = tab;
@@ -3118,8 +3148,12 @@ fn viewport_prefs_ui(ui: &mut Ui, core: &mut Core) {
         ui_kit::prop_check(ui, &mut core.show_tool_strip, "Toolbar  (T)").on_hover_text(
             "The tool buttons on the window's left edge. Also toggled with T over a view.",
         );
-        ui_kit::prop_check(ui, &mut core.renderer.show_world_background, "World background")
-            .on_hover_text("Show the sky / environment behind the model instead of neutral grey");
+        ui_kit::prop_check(
+            ui,
+            &mut core.renderer.show_world_background,
+            "World background",
+        )
+        .on_hover_text("Show the sky / environment behind the model instead of neutral grey");
         let mut crisp = core.renderer.crisp_texels();
         if ui_kit::prop_check(ui, &mut crisp, "Pixelated texels")
             .on_hover_text("Show each texel as a hard square when zoomed in (pixel-art look) instead of blending them smoothly")
@@ -3129,8 +3163,9 @@ fn viewport_prefs_ui(ui: &mut Ui, core: &mut Core) {
         }
     });
     ui_kit::panel(ui, "prefs_overlays", "Overlays", true, |ui| {
-        ui_kit::prop_check(ui, &mut core.show_uv_checker_3d, "UV checker  (3D)")
-            .on_hover_text("A checkerboard mapped through the UVs, to check texel density and seams");
+        ui_kit::prop_check(ui, &mut core.show_uv_checker_3d, "UV checker  (3D)").on_hover_text(
+            "A checkerboard mapped through the UVs, to check texel density and seams",
+        );
         ui_kit::prop_check(ui, &mut core.show_uv_grid_3d, "UV grid  (3D)")
             .on_hover_text("UV grid lines mapped through the UVs");
         ui_kit::prop_check(ui, &mut core.show_uv_overlay, "UV wireframe  (2D)")
@@ -3156,7 +3191,11 @@ fn shortcuts_prefs_ui(ui: &mut Ui, core: &mut Core) {
     }
     for cat in categories {
         ui_kit::panel(ui, &format!("prefs_keys_{cat}"), cat, true, |ui| {
-            for action in ShortcutAction::ALL.iter().copied().filter(|a| a.category() == cat) {
+            for action in ShortcutAction::ALL
+                .iter()
+                .copied()
+                .filter(|a| a.category() == cat)
+            {
                 ui_kit::prop_row(ui, action.label(), |ui| {
                     if core.recording == Some(action) {
                         ui.label(
@@ -3440,7 +3479,11 @@ fn apply_smart_material(core: &mut Core) {
 fn smart_materials_ui(ui: &mut Ui, core: &mut Core) {
     use crate::ui_kit::{panel, prop_field, prop_row, wide_button, Fmt};
     if core.mesh.is_none() {
-        crate::ui_kit::empty_state(ui, "No model loaded", "File › Open Model… to load a .gltf or .glb");
+        crate::ui_kit::empty_state(
+            ui,
+            "No model loaded",
+            "File › Open Model… to load a .gltf or .glb",
+        );
         return;
     }
     let baking = core.smart.job.is_some();
@@ -3468,10 +3511,24 @@ fn smart_materials_ui(ui: &mut Ui, core: &mut Core) {
                         }
                     });
             });
-            prop_field(ui, "AO Distance", &mut st.ao_distance, 0.02..=0.5, Fmt::num(3))
-                .on_hover_text("How far an occluder still darkens, relative to the model's size");
-            prop_field(ui, "Edge Width", &mut st.edge_width, 0.002..=0.08, Fmt::num(4).log())
-                .on_hover_text("Width of the band the edge and cavity masks see, relative to the model's size");
+            prop_field(
+                ui,
+                "AO Distance",
+                &mut st.ao_distance,
+                0.02..=0.5,
+                Fmt::num(3),
+            )
+            .on_hover_text("How far an occluder still darkens, relative to the model's size");
+            prop_field(
+                ui,
+                "Edge Width",
+                &mut st.edge_width,
+                0.002..=0.08,
+                Fmt::num(4).log(),
+            )
+            .on_hover_text(
+                "Width of the band the edge and cavity masks see, relative to the model's size",
+            );
         });
         ui.add_space(2.0);
         if let Some(job) = core.smart.job.as_ref() {
@@ -3496,7 +3553,11 @@ fn smart_materials_ui(ui: &mut Ui, core: &mut Core) {
                 }
                 Some(m) => format!("Baked at {} px", m.width),
             };
-            let label = if core.smart.maps.is_some() { "Rebake" } else { "Bake Mesh Maps" };
+            let label = if core.smart.maps.is_some() {
+                "Rebake"
+            } else {
+                "Bake Mesh Maps"
+            };
             if wide_button(ui, label)
                 .on_hover_text("Bake ambient occlusion, curvature, thickness, normal and position maps from the mesh")
                 .clicked()
@@ -3549,9 +3610,15 @@ fn smart_materials_ui(ui: &mut Ui, core: &mut Core) {
         let ready = sm.maps.is_some();
         ui.add_enabled_ui(!baking, |ui| {
             let (text, hint) = if ready {
-                ("Apply to Model", "Add this material's layers above the active layer")
+                (
+                    "Apply to Model",
+                    "Add this material's layers above the active layer",
+                )
             } else {
-                ("Bake & Apply", "Bake the mesh maps first, then add the layers")
+                (
+                    "Bake & Apply",
+                    "Bake the mesh maps first, then add the layers",
+                )
             };
             if crate::ui_kit::button_wide(ui, text, crate::ui_kit::Btn::Accent)
                 .on_hover_text(hint)
@@ -3689,95 +3756,106 @@ fn smart_draft_editor(ui: &mut Ui, draft: &mut crate::smart::SmartMaterial) {
             // A Blender-style sub-panel per material layer.
             let title = layer.name.clone();
             crate::ui_kit::panel(ui, &format!("smart_layer_{li}"), &title, false, |ui| {
-                    prop_row(ui, "Name", |ui| {
-                        ui.add(crate::ui_kit::text_line(&mut layer.name).desired_width(ui.available_width()));
-                    });
-                    prop_row(ui, "Color", |ui| {
-                        let [r, g, b] = layer.color;
-                        let mut c = egui::Color32::from_rgb(r, g, b);
-                        if ui.color_edit_button_srgba(&mut c).changed() {
-                            layer.color = [c.r(), c.g(), c.b()];
-                        }
-                    });
-                    prop_row(ui, "Blend", |ui| {
-                        let mut mode = crate::io::BlendMode::from_byte(layer.blend);
-                        egui::ComboBox::from_id_salt("blend")
-                            .width(ui.available_width())
-                            .selected_text(mode.name())
-                            .show_ui(ui, |ui| {
-                                for m in crate::io::BlendMode::ALL {
-                                    ui.selectable_value(&mut mode, m, m.name());
-                                }
-                            });
-                        layer.blend = mode.to_byte();
-                    });
-                    prop_field(ui, "Opacity", &mut layer.opacity, 0.0..=1.0, Fmt::pct());
-                    prop_field(ui, "Roughness", &mut layer.roughness, 0.03..=1.0, Fmt::num(2).log());
-                    prop_field(ui, "Metallic", &mut layer.metallic, 0.0..=1.0, Fmt::num(2));
-                    prop_field(ui, "Height", &mut layer.height, -1.0..=1.0, Fmt::num(2));
-
-                    ui.add_space(4.0);
-                    ui.label(egui::RichText::new("Mask").color(pal.chrome_text_weak));
-                    let mut remove_term = None;
-                    for (ti, term) in layer.terms.iter_mut().enumerate() {
-                        ui.push_id(ti, |ui| {
-                            ui.horizontal(|ui| {
-                                egui::ComboBox::from_id_salt("source")
-                                    .selected_text(term.source.name())
-                                    .show_ui(ui, |ui| {
-                                        for s in MaskSource::ALL {
-                                            ui.selectable_value(&mut term.source, s, s.name());
-                                        }
-                                    });
-                                crate::ui_kit::check(ui, &mut term.invert, "Invert");
-                                if crate::ui_kit::button(ui, "✕", crate::ui_kit::Btn::Normal)
-                                    .on_hover_text("Remove term")
-                                    .clicked()
-                                {
-                                    remove_term = Some(ti);
-                                }
-                            });
-                            if term.source != MaskSource::Uniform {
-                                prop_field(ui, "From", &mut term.low, 0.0..=1.0, Fmt::num(2));
-                                prop_field(ui, "To", &mut term.high, 0.0..=1.0, Fmt::num(2));
-                            }
-                        });
-                    }
-                    if let Some(ti) = remove_term {
-                        layer.terms.remove(ti);
-                    }
-                    if layer.terms.len() < 8
-                        && crate::ui_kit::button(ui, "+ Term", crate::ui_kit::Btn::Normal)
-                            .on_hover_text("Multiply in another mask source")
-                            .clicked()
-                    {
-                        layer
-                            .terms
-                            .push(MaskTerm::new(MaskSource::Occlusion, 0.2, 0.8));
-                    }
-
-                    ui.add_space(4.0);
-                    ui.label(egui::RichText::new("Breakup").color(pal.chrome_text_weak));
-                    let b = &mut layer.breakup;
-                    prop_field(ui, "Amount", &mut b.amount, 0.0..=1.0, Fmt::num(2))
-                        .on_hover_text("How much world-space noise eats into the mask");
-                    ui.add_enabled_ui(b.amount > 0.0, |ui| {
-                        prop_field(ui, "Scale", &mut b.scale, 0.5..=64.0, Fmt::num(1).log());
-                        prop_row(ui, "Seed", |ui| {
-                            ui.add(egui::DragValue::new(&mut b.seed));
-                        });
-                    });
-                    ui.add_space(2.0);
-                    if crate::ui_kit::button(ui, "Remove layer", crate::ui_kit::Btn::Normal).clicked() {
-                        remove_layer = Some(li);
+                prop_row(ui, "Name", |ui| {
+                    ui.add(
+                        crate::ui_kit::text_line(&mut layer.name)
+                            .desired_width(ui.available_width()),
+                    );
+                });
+                prop_row(ui, "Color", |ui| {
+                    let [r, g, b] = layer.color;
+                    let mut c = egui::Color32::from_rgb(r, g, b);
+                    if ui.color_edit_button_srgba(&mut c).changed() {
+                        layer.color = [c.r(), c.g(), c.b()];
                     }
                 });
+                prop_row(ui, "Blend", |ui| {
+                    let mut mode = crate::io::BlendMode::from_byte(layer.blend);
+                    egui::ComboBox::from_id_salt("blend")
+                        .width(ui.available_width())
+                        .selected_text(mode.name())
+                        .show_ui(ui, |ui| {
+                            for m in crate::io::BlendMode::ALL {
+                                ui.selectable_value(&mut mode, m, m.name());
+                            }
+                        });
+                    layer.blend = mode.to_byte();
+                });
+                prop_field(ui, "Opacity", &mut layer.opacity, 0.0..=1.0, Fmt::pct());
+                prop_field(
+                    ui,
+                    "Roughness",
+                    &mut layer.roughness,
+                    0.03..=1.0,
+                    Fmt::num(2).log(),
+                );
+                prop_field(ui, "Metallic", &mut layer.metallic, 0.0..=1.0, Fmt::num(2));
+                prop_field(ui, "Height", &mut layer.height, -1.0..=1.0, Fmt::num(2));
+
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("Mask").color(pal.chrome_text_weak));
+                let mut remove_term = None;
+                for (ti, term) in layer.terms.iter_mut().enumerate() {
+                    ui.push_id(ti, |ui| {
+                        ui.horizontal(|ui| {
+                            egui::ComboBox::from_id_salt("source")
+                                .selected_text(term.source.name())
+                                .show_ui(ui, |ui| {
+                                    for s in MaskSource::ALL {
+                                        ui.selectable_value(&mut term.source, s, s.name());
+                                    }
+                                });
+                            crate::ui_kit::check(ui, &mut term.invert, "Invert");
+                            if crate::ui_kit::button(ui, "✕", crate::ui_kit::Btn::Normal)
+                                .on_hover_text("Remove term")
+                                .clicked()
+                            {
+                                remove_term = Some(ti);
+                            }
+                        });
+                        if term.source != MaskSource::Uniform {
+                            prop_field(ui, "From", &mut term.low, 0.0..=1.0, Fmt::num(2));
+                            prop_field(ui, "To", &mut term.high, 0.0..=1.0, Fmt::num(2));
+                        }
+                    });
+                }
+                if let Some(ti) = remove_term {
+                    layer.terms.remove(ti);
+                }
+                if layer.terms.len() < 8
+                    && crate::ui_kit::button(ui, "+ Term", crate::ui_kit::Btn::Normal)
+                        .on_hover_text("Multiply in another mask source")
+                        .clicked()
+                {
+                    layer
+                        .terms
+                        .push(MaskTerm::new(MaskSource::Occlusion, 0.2, 0.8));
+                }
+
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("Breakup").color(pal.chrome_text_weak));
+                let b = &mut layer.breakup;
+                prop_field(ui, "Amount", &mut b.amount, 0.0..=1.0, Fmt::num(2))
+                    .on_hover_text("How much world-space noise eats into the mask");
+                ui.add_enabled_ui(b.amount > 0.0, |ui| {
+                    prop_field(ui, "Scale", &mut b.scale, 0.5..=64.0, Fmt::num(1).log());
+                    prop_row(ui, "Seed", |ui| {
+                        ui.add(egui::DragValue::new(&mut b.seed));
+                    });
+                });
+                ui.add_space(2.0);
+                if crate::ui_kit::button(ui, "Remove layer", crate::ui_kit::Btn::Normal).clicked() {
+                    remove_layer = Some(li);
+                }
+            });
         });
     }
     if let Some(li) = remove_layer {
         draft.layers.remove(li);
     }
-    if draft.layers.len() < 16 && crate::ui_kit::button(ui, "+ Layer", crate::ui_kit::Btn::Normal).clicked() {
+    if draft.layers.len() < 16
+        && crate::ui_kit::button(ui, "+ Layer", crate::ui_kit::Btn::Normal).clicked()
+    {
         draft
             .layers
             .push(SmartLayer::new("New layer", [200, 200, 200]));
@@ -3984,9 +4062,8 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
     // (with Shift) resizes the brush. No widget is allocated here — inputs are
     // read straight from the context while the pointer is over the viewport rect.
     let rect = full_rect;
-    let hovered = ui.rect_contains_pointer(rect)
-        && !ui.rect_contains_pointer(strip_rect)
-        && !gizmo_active;
+    let hovered =
+        ui.rect_contains_pointer(rect) && !ui.rect_contains_pointer(strip_rect) && !gizmo_active;
 
     if core.needs_fit {
         let vp = core.viewport.as_mut().unwrap();
@@ -4111,15 +4188,15 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
             // A brush or fill press on the model: make sure it lands on the
             // right layer (the chosen material's, or a colour layer).
             if core.stroke.is_none() && matches!(core.active_tool, 0 | 2) {
-                let on_model = core
-                    .viewport
-                    .as_ref()
-                    .zip(core.mesh.as_ref())
-                    .is_some_and(|(vp, mesh)| {
-                        let (x, y) = viewport_ndc(pos.x, pos.y, rect);
-                        let (o, d) = vp.camera.ray(x, y);
-                        crate::paint::mesh_raycast(mesh, o, d).is_some()
-                    });
+                let on_model =
+                    core.viewport
+                        .as_ref()
+                        .zip(core.mesh.as_ref())
+                        .is_some_and(|(vp, mesh)| {
+                            let (x, y) = viewport_ndc(pos.x, pos.y, rect);
+                            let (o, d) = vp.camera.ray(x, y);
+                            crate::paint::mesh_raycast(mesh, o, d).is_some()
+                        });
                 if on_model {
                     ensure_paint_layer(core);
                 }
@@ -4390,8 +4467,9 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
                                             crate::paint::mesh_raycast(mesh, mo, md)
                                                 .map(|mh| (mh.position, mo, md))
                                         });
-                                    let targets: Vec<_> =
-                                        std::iter::once((hi.position, o, d)).chain(mirrored).collect();
+                                    let targets: Vec<_> = std::iter::once((hi.position, o, d))
+                                        .chain(mirrored)
+                                        .collect();
                                     for (at, ro, rd) in targets {
                                         on_paint_target(mesh, paint_mask, |mesh| {
                                             crate::paint::apply_brush_stamp(
@@ -4717,7 +4795,8 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
             },
             _ => None,
         };
-        if overlay_shape.is_some() && hovered && !navigating && !core.brush_menu_open && !decal_tool {
+        if overlay_shape.is_some() && hovered && !navigating && !core.brush_menu_open && !decal_tool
+        {
             let pos = ui.input(|i| i.pointer.hover_pos());
             pos.and_then(|p| {
                 let vp = core.viewport.as_ref()?;
@@ -4853,8 +4932,8 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
             // Over the model the renderer draws the cursor on the surface
             // itself (every tool/brush combination has a surface mask), so a
             // flat screen-space shape never covers the mesh.
-            let on_surface_mask = core
-                    .mesh
+            let on_surface_mask =
+                core.mesh
                     .as_ref()
                     .zip(core.viewport.as_ref())
                     .is_some_and(|(mesh, vp)| {
@@ -5114,7 +5193,11 @@ fn viewport_nav_gizmo(ui: &mut Ui, core: &mut Core, rect: egui::Rect, nav: Optio
     // their letter inside, negative axes as smaller tinted balls. Drawn
     // back to front so nearer balls cover farther ones.
     if hovered.is_some() || ui.rect_contains_pointer(rect) {
-        p.circle_filled(c, nav.arm + 14.0, egui::Color32::from_white_alpha(if pal.dark { 14 } else { 60 }));
+        p.circle_filled(
+            c,
+            nav.arm + 14.0,
+            egui::Color32::from_white_alpha(if pal.dark { 14 } else { 60 }),
+        );
     }
     let mut order: Vec<usize> = (0..6).collect();
     // depth = dot(axis, forward): larger points away from the viewer.
@@ -5147,7 +5230,10 @@ fn viewport_nav_gizmo(ui: &mut Ui, core: &mut Core, rect: egui::Rect, nav: Optio
             p.circle_stroke(
                 pt,
                 r - 0.75,
-                egui::Stroke::new(1.5, color.gamma_multiply(if hover { 1.0 } else { 0.75 * fade })),
+                egui::Stroke::new(
+                    1.5,
+                    color.gamma_multiply(if hover { 1.0 } else { 0.75 * fade }),
+                ),
             );
         }
     }
@@ -5156,7 +5242,11 @@ fn viewport_nav_gizmo(ui: &mut Ui, core: &mut Core, rect: egui::Rect, nav: Optio
     p.circle_filled(
         c,
         if hub_hover { 5.5 } else { 4.0 },
-        if hub_hover { pal.chrome_text } else { pal.chrome_text_weak.gamma_multiply(0.8) },
+        if hub_hover {
+            pal.chrome_text
+        } else {
+            pal.chrome_text_weak.gamma_multiply(0.8)
+        },
     );
 
     if resp.clicked() {
@@ -5182,7 +5272,6 @@ fn viewport_nav_gizmo(ui: &mut Ui, core: &mut Core, rect: egui::Rect, nav: Optio
         resp.on_hover_text(label);
     }
 }
-
 
 /// One tool button of the toolbar (the active tool is highlighted).
 fn tool_strip_button(ui: &mut Ui, core: &mut Core, index: usize, strip_width: f32) {
@@ -5345,9 +5434,27 @@ fn draw_brush_menu(ui: &mut Ui, core: &mut Core) {
     use crate::ui_kit::{self, Fmt};
     ui.set_width(236.0);
     ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-    ui_kit::field(ui, "Radius", &mut core.brush.size, 1.0..=300.0, Fmt::px().log());
-    ui_kit::field(ui, "Strength", &mut core.brush.opacity, 0.0..=1.0, Fmt::pct());
-    ui_kit::field(ui, "Hardness", &mut core.brush.hardness, 0.0..=1.0, Fmt::pct());
+    ui_kit::field(
+        ui,
+        "Radius",
+        &mut core.brush.size,
+        1.0..=300.0,
+        Fmt::px().log(),
+    );
+    ui_kit::field(
+        ui,
+        "Strength",
+        &mut core.brush.opacity,
+        0.0..=1.0,
+        Fmt::pct(),
+    );
+    ui_kit::field(
+        ui,
+        "Hardness",
+        &mut core.brush.hardness,
+        0.0..=1.0,
+        Fmt::pct(),
+    );
     ui.add_space(4.0);
     panels::color_picker_ui(ui, core);
     ui.add_space(2.0);
@@ -5826,7 +5933,8 @@ fn layers_ui(ui: &mut Ui, core: &mut Core) {
     };
 
     let len = mesh.layers.len();
-    core.layer_thumbs.refresh(ui.ctx(), core.preview_gen, &mesh.layers);
+    core.layer_thumbs
+        .refresh(ui.ctx(), core.preview_gen, &mesh.layers);
     // A stale rename target (layer removed/reordered underneath it) is dropped.
     if core.renaming.is_some_and(|r| r >= len) {
         core.renaming = None;
@@ -6392,7 +6500,6 @@ fn layers_ui(ui: &mut Ui, core: &mut Core) {
         core.preview_gen += 1;
         ui.ctx().request_repaint();
     }
-
 }
 
 #[cfg(test)]
@@ -6779,7 +6886,10 @@ mod tests {
         let (o, d) = (Vec3::new(4.0, 2.5, 5.0), Vec3::new(-1.0, 0.0, 0.2));
         assert!(mirrored_rays([false; 3], c, o, d).is_empty());
         let x = mirrored_rays([true, false, false], c, o, d);
-        assert_eq!(x, vec![(Vec3::new(-2.0, 2.5, 5.0), Vec3::new(1.0, 0.0, 0.2))]);
+        assert_eq!(
+            x,
+            vec![(Vec3::new(-2.0, 2.5, 5.0), Vec3::new(1.0, 0.0, 0.2))]
+        );
         assert_eq!(mirrored_rays([true, true, false], c, o, d).len(), 3);
         let all = mirrored_rays([true; 3], c, o, d);
         assert_eq!(all.len(), 7);

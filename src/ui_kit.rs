@@ -79,7 +79,11 @@ impl Fmt {
     /// The number as typed into the edit box (no suffix).
     fn edit_text(&self, v: f64) -> String {
         let v = if self.percent { v * 100.0 } else { v };
-        let s = format!("{:.*}", self.decimals.max(if self.percent { 0 } else { 3 }), v);
+        let s = format!(
+            "{:.*}",
+            self.decimals.max(if self.percent { 0 } else { 3 }),
+            v
+        );
         if s.contains('.') {
             s.trim_end_matches('0').trim_end_matches('.').to_string()
         } else {
@@ -175,8 +179,7 @@ pub fn field_sized<N: egui::emath::Numeric>(
     if let Some(mut buf) = ui.data(|d| d.get_temp::<String>(edit_id)) {
         let te_id = edit_id.with("te");
         let pal = UiPalette::of(ui);
-        ui.painter()
-            .rect_filled(rect, RADIUS, pal.well);
+        ui.painter().rect_filled(rect, RADIUS, pal.well);
         ui.painter().rect_stroke(
             rect,
             RADIUS,
@@ -227,7 +230,11 @@ pub fn field_sized<N: egui::emath::Numeric>(
         ui.data_mut(|d| d.insert_temp(drag_id, n));
     }
     if resp.dragged() {
-        let fine = if ui.input(|i| i.modifiers.shift) { 0.1 } else { 1.0 };
+        let fine = if ui.input(|i| i.modifiers.shift) {
+            0.1
+        } else {
+            1.0
+        };
         let dx = resp.drag_delta().x as f64;
         let mut n: f64 = ui
             .data(|d| d.get_temp(drag_id))
@@ -278,11 +285,21 @@ pub fn field_sized<N: egui::emath::Numeric>(
             };
             p.rect_filled(fill, cr, bar);
         }
-        let text = if enabled { pal.chrome_text } else { pal.chrome_text_weak };
+        let text = if enabled {
+            pal.chrome_text
+        } else {
+            pal.chrome_text_weak
+        };
         let font = egui::FontId::proportional(FONT);
         let shown = fmt.show(value.to_f64());
         if label.is_empty() {
-            p.text(rect.center(), egui::Align2::CENTER_CENTER, shown, font, text);
+            p.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                shown,
+                font,
+                text,
+            );
         } else {
             p.text(
                 rect.left_center() + egui::vec2(10.0, 0.0),
@@ -326,7 +343,8 @@ pub fn prop_row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> 
             (rect.right() - galley.size().x).max(rect.left()),
             rect.center().y - galley.size().y / 2.0,
         );
-        ui.painter_at(rect).galley(pos, galley, pal.chrome_text_weak);
+        ui.painter_at(rect)
+            .galley(pos, galley, pal.chrome_text_weak);
         if clipped {
             resp.on_hover_text(label);
         }
@@ -361,7 +379,12 @@ pub fn check(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
         .painter()
         .layout_no_wrap(label.to_string(), font, pal.chrome_text);
     let box_side = 14.0;
-    let w = box_side + if label.is_empty() { 0.0 } else { 6.0 + galley.size().x };
+    let w = box_side
+        + if label.is_empty() {
+            0.0
+        } else {
+            6.0 + galley.size().x
+        };
     let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(w, ROW_H), egui::Sense::click());
     if resp.clicked() {
         *on = !*on;
@@ -375,23 +398,39 @@ pub fn check(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
         );
         let p = ui.painter();
         let fill = if *on {
-            if resp.hovered() { ACCENT } else { pal.field_fill }
+            if resp.hovered() {
+                ACCENT
+            } else {
+                pal.field_fill
+            }
         } else if resp.hovered() && enabled {
             pal.field_hover
         } else {
             pal.field
         };
-        let fill = if enabled { fill } else { fill.gamma_multiply(0.5) };
+        let fill = if enabled {
+            fill
+        } else {
+            fill.gamma_multiply(0.5)
+        };
         p.rect_filled(b, 4.0, fill);
         if *on {
             let c = b.center();
             p.line(
-                vec![c + egui::vec2(-3.5, 0.0), c + egui::vec2(-1.0, 2.8), c + egui::vec2(3.8, -2.8)],
+                vec![
+                    c + egui::vec2(-3.5, 0.0),
+                    c + egui::vec2(-1.0, 2.8),
+                    c + egui::vec2(3.8, -2.8),
+                ],
                 egui::Stroke::new(1.8, ON_ACCENT),
             );
         }
         if !label.is_empty() {
-            let color = if enabled { pal.chrome_text } else { pal.chrome_text_weak };
+            let color = if enabled {
+                pal.chrome_text
+            } else {
+                pal.chrome_text_weak
+            };
             p.galley(
                 egui::pos2(b.right() + 6.0, rect.center().y - galley.size().y / 2.0),
                 galley,
@@ -408,7 +447,10 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
     segmented_with_tips(
         ui,
         value,
-        &options.iter().map(|(v, l)| (*v, *l, "")).collect::<Vec<_>>(),
+        &options
+            .iter()
+            .map(|(v, l)| (*v, *l, ""))
+            .collect::<Vec<_>>(),
     )
 }
 
@@ -455,8 +497,10 @@ pub fn segmented_with_tips<T: PartialEq + Copy>(
             });
         return changed;
     }
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_H), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), ROW_H),
+        egui::Sense::hover(),
+    );
     let w = rect.width() / n as f32;
     for (i, (v, label, tip)) in options.iter().enumerate() {
         let cell = egui::Rect::from_min_size(
@@ -501,7 +545,11 @@ pub fn segmented_with_tips<T: PartialEq + Copy>(
             egui::Align2::CENTER_CENTER,
             *label,
             egui::FontId::proportional(FONT),
-            if sel { pal.chrome_text } else { pal.chrome_text_weak },
+            if sel {
+                pal.chrome_text
+            } else {
+                pal.chrome_text_weak
+            },
         );
         if !tip.is_empty() {
             r = r.on_hover_text(*tip);
@@ -566,7 +614,11 @@ const BTN_PAD_X: f32 = 14.0;
 pub fn button(ui: &mut Ui, label: &str, kind: Btn) -> Response {
     let galley = btn_galley(ui, label);
     // A lone glyph ("+", "✕") is a square; words get a sensible minimum.
-    let min_w = if label.chars().count() <= 2 { ROW_H } else { 56.0 };
+    let min_w = if label.chars().count() <= 2 {
+        ROW_H
+    } else {
+        56.0
+    };
     let w = (galley.size().x + BTN_PAD_X * 2.0).max(min_w);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, ROW_H), egui::Sense::click());
     paint_button(ui, rect, &resp, galley, kind);
@@ -667,8 +719,10 @@ fn paint_button(
     if galley.text() == "✕" {
         let c = rect.center();
         let s = egui::Stroke::new(1.4, text);
-        ui.painter().line_segment([c + egui::vec2(-4.0, -4.0), c + egui::vec2(4.0, 4.0)], s);
-        ui.painter().line_segment([c + egui::vec2(-4.0, 4.0), c + egui::vec2(4.0, -4.0)], s);
+        ui.painter()
+            .line_segment([c + egui::vec2(-4.0, -4.0), c + egui::vec2(4.0, 4.0)], s);
+        ui.painter()
+            .line_segment([c + egui::vec2(-4.0, 4.0), c + egui::vec2(4.0, -4.0)], s);
         return;
     }
     // Clip long labels to the button rather than spilling over neighbours.
@@ -701,8 +755,10 @@ pub fn panel<R>(
     let sub = depth > 0;
     let head_h = if sub { 24.0 } else { 30.0 };
 
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), head_h), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), head_h),
+        egui::Sense::click(),
+    );
     if resp.clicked() {
         open = !open;
         ui.data_mut(|d| d.insert_persisted(id, open));
@@ -717,15 +773,31 @@ pub fn panel<R>(
             );
         }
         if resp.hovered() {
-            p.rect_filled(rect.shrink2(egui::vec2(0.0, 2.0)), RADIUS, pal.panel_header_hover);
+            p.rect_filled(
+                rect.shrink2(egui::vec2(0.0, 2.0)),
+                RADIUS,
+                pal.panel_header_hover,
+            );
         }
         // Chevron: › closed, ⌄ open.
         let c = egui::pos2(rect.left() + 9.0, rect.center().y);
-        let col = if resp.hovered() { pal.chrome_text } else { pal.chrome_text_weak };
-        let pts = if open {
-            vec![c + egui::vec2(-3.5, -1.5), c + egui::vec2(0.0, 2.0), c + egui::vec2(3.5, -1.5)]
+        let col = if resp.hovered() {
+            pal.chrome_text
         } else {
-            vec![c + egui::vec2(-1.5, -3.5), c + egui::vec2(2.0, 0.0), c + egui::vec2(-1.5, 3.5)]
+            pal.chrome_text_weak
+        };
+        let pts = if open {
+            vec![
+                c + egui::vec2(-3.5, -1.5),
+                c + egui::vec2(0.0, 2.0),
+                c + egui::vec2(3.5, -1.5),
+            ]
+        } else {
+            vec![
+                c + egui::vec2(-1.5, -3.5),
+                c + egui::vec2(2.0, 0.0),
+                c + egui::vec2(-1.5, 3.5),
+            ]
         };
         p.add(egui::Shape::line(pts, egui::Stroke::new(1.4, col)));
         let (font, color) = if sub {
@@ -764,7 +836,9 @@ pub fn panel<R>(
 pub fn hint(ui: &mut Ui, text: &str) {
     let pal = UiPalette::of(ui);
     ui.add(egui::Label::new(
-        egui::RichText::new(text).size(11.5).color(pal.chrome_text_weak),
+        egui::RichText::new(text)
+            .size(11.5)
+            .color(pal.chrome_text_weak),
     ));
 }
 
@@ -775,7 +849,11 @@ pub fn empty_state(ui: &mut Ui, title: &str, hint: &str) {
     ui.vertical_centered(|ui| {
         ui.label(egui::RichText::new(title).size(13.0).color(pal.chrome_text));
         ui.add_space(2.0);
-        ui.label(egui::RichText::new(hint).size(11.5).color(pal.chrome_text_weak));
+        ui.label(
+            egui::RichText::new(hint)
+                .size(11.5)
+                .color(pal.chrome_text_weak),
+        );
     });
     ui.add_space(12.0);
 }
@@ -829,11 +907,8 @@ pub fn header_button(ui: &mut Ui, label: &str, on: bool) -> Response {
         } else {
             pal.chrome_text_weak
         };
-        ui.painter().galley(
-            rect.center() - galley.size() / 2.0,
-            galley,
-            color,
-        );
+        ui.painter()
+            .galley(rect.center() - galley.size() / 2.0, galley, color);
     }
     resp
 }
@@ -886,14 +961,23 @@ pub fn hsv_picker(ui: &mut Ui, color: &mut [u8; 4]) -> bool {
             }
         }
         ui.painter().add(egui::Shape::mesh(mesh));
-        let m = egui::pos2(sv.left() + sv.width() * hsva.s, sv.top() + sv.height() * (1.0 - hsva.v));
-        let ring = if hsva.v > 0.5 { egui::Color32::BLACK } else { egui::Color32::WHITE };
-        ui.painter().circle_stroke(m, 5.0, egui::Stroke::new(1.5, ring));
+        let m = egui::pos2(
+            sv.left() + sv.width() * hsva.s,
+            sv.top() + sv.height() * (1.0 - hsva.v),
+        );
+        let ring = if hsva.v > 0.5 {
+            egui::Color32::BLACK
+        } else {
+            egui::Color32::WHITE
+        };
+        ui.painter()
+            .circle_stroke(m, 5.0, egui::Stroke::new(1.5, ring));
     }
     ui.add_space(4.0);
 
     // Hue bar.
-    let (hue, hue_resp) = ui.allocate_exact_size(egui::vec2(w, 14.0), egui::Sense::click_and_drag());
+    let (hue, hue_resp) =
+        ui.allocate_exact_size(egui::vec2(w, 14.0), egui::Sense::click_and_drag());
     if hue_resp.is_pointer_button_down_on() {
         if let Some(p) = hue_resp.interact_pointer_pos() {
             hsva.h = ((p.x - hue.left()) / hue.width()).clamp(0.0, 1.0);
@@ -916,9 +1000,17 @@ pub fn hsv_picker(ui: &mut Ui, color: &mut [u8; 4]) -> bool {
         }
         ui.painter().add(egui::Shape::mesh(mesh));
         let x = hue.left() + hue.width() * hsva.h;
-        let marker = egui::Rect::from_center_size(egui::pos2(x, hue.center().y), egui::vec2(4.0, hue.height() + 4.0));
+        let marker = egui::Rect::from_center_size(
+            egui::pos2(x, hue.center().y),
+            egui::vec2(4.0, hue.height() + 4.0),
+        );
         ui.painter().rect_filled(marker, 1.0, egui::Color32::WHITE);
-        ui.painter().rect_stroke(marker, 1.0, egui::Stroke::new(1.0, egui::Color32::BLACK), egui::StrokeKind::Outside);
+        ui.painter().rect_stroke(
+            marker,
+            1.0,
+            egui::Stroke::new(1.0, egui::Color32::BLACK),
+            egui::StrokeKind::Outside,
+        );
     }
     ui.add_space(4.0);
     let mut a = hsva.a;
@@ -1004,7 +1096,11 @@ pub fn parse_hex(s: &str) -> Option<[u8; 4]> {
     let byte = |i: usize| u8::from_str_radix(h.get(i..i + 2)?, 16).ok();
     match h.len() {
         3 => {
-            let n = |i: usize| u8::from_str_radix(h.get(i..i + 1)?, 16).ok().map(|v| v * 17);
+            let n = |i: usize| {
+                u8::from_str_radix(h.get(i..i + 1)?, 16)
+                    .ok()
+                    .map(|v| v * 17)
+            };
             Some([n(0)?, n(1)?, n(2)?, 255])
         }
         6 => Some([byte(0)?, byte(2)?, byte(4)?, 255]),
