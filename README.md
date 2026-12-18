@@ -143,8 +143,11 @@ as well as the exported normal map.
 
 - **Windows 10 or 11.** This is the only platform with a released build. The
   renderer itself is portable (wgpu, so the same code runs on Vulkan, Metal and
-  DX12) and the tests pass on Linux, but there is no packaged build for macOS or
-  Linux yet and the MSI is Windows-only.
+  DX12). CI builds and tests on Windows, macOS (Apple silicon) and Linux, and
+  each CI run offers a macOS and a Linux archive (binary plus brushes) under
+  its artifacts for testing. There is no installer or release for macOS or
+  Linux yet, and the macOS binary is unsigned, so Gatekeeper blocks it until
+  you allow it in System Settings → Privacy & Security.
 - A **recent stable Rust** toolchain (edition 2021; developed against 1.95) to
   build from source.
 - A GPU with a **wgpu-supported backend** — Vulkan, Metal or DX12.

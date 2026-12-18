@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   check:
-    name: fmt, clippy, test and WiX sources
+    name: fmt, clippy and WiX sources
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -34,9 +34,6 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --all-targets -- -D warnings
 
-      - name: cargo test
-        run: cargo test
-
       # The brush components are generated into wix/brushes.wxs and spliced
       # into main.wxs. If brushes/ is edited without regenerating, the MSI
       # silently ships a stale library, which no Rust test would catch.
@@ -49,12 +46,25 @@ jobs:
       - name: Validate the WiX sources
         run: python3 packaging/check_wix.py
 
-  windows:
-    name: Windows build and test
-    # The release only ever builds on Windows, so without this job the
-    # Windows-only paths (build.rs embedding the icon and version resource,
-    # replacing a project file by rename on NTFS) first run on release day.
-    runs-on: windows-latest
+  build:
+    name: Build and test (${{ matrix.name }})
+    # Each platform builds and runs the tests on its own runner, so
+    # platform-only code (build.rs's Windows resources, replacing a project
+    # file by rename on NTFS, macOS and Linux file dialogs and paths) is
+    # exercised before anyone downloads a build.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+          - name: macOS (Apple silicon)
+            os: macos-latest
+            package: pixforge-macos-arm64
+          - name: Linux x86_64
+            os: ubuntu-latest
+            package: pixforge-linux-x86_64
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
 
@@ -64,4 +74,28 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: cargo test
-        run: cargo test
+        run: cargo test --locked
+
+      # macOS and Linux have no installer yet (the release ships an MSI
+      # only), so CI hands out a plain archive for testers: the binary
+      # with brushes/ beside it, which is where the app looks for them.
+      - name: Release build
+        if: matrix.package
+        run: cargo build --release --locked
+
+      - name: Package
+        if: matrix.package
+        shell: bash
+        run: |
+          dir="${{ matrix.package }}"
+          mkdir -p "$dir"
+          cp target/release/pixforge "$dir/"
+          cp -R brushes LICENSE README.md CHANGELOG.md "$dir/"
+          tar -czf "$dir.tar.gz" "$dir"
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.package
+        with:
+          name: ${{ matrix.package }}
+          path: ${{ matrix.package }}.tar.gz
+          retention-days: 14
