@@ -708,6 +708,16 @@ fn tool_hint(core: &Core) -> &'static str {
     if super::decals::active(core) {
         return "Drag inside  Move    Drag corner  Resize    Drag edge  Stretch    Drag knob  Rotate    Click model  Place here    MMB  Orbit";
     }
+    if core.layout.workspace == Workspace::Texture2d {
+        // The 2D canvas pans and zooms instead of orbiting.
+        return match core.active_tool {
+            0 => "LMB  Paint    Shift LMB  Line    RMB  Brush menu    MMB / Space LMB  Pan    Wheel  Zoom    + −  Zoom step    Shift Wheel  Radius",
+            1 => "LMB  Erase    Shift LMB  Line    MMB / Space LMB  Pan    Wheel  Zoom    Shift Wheel  Radius",
+            2 => "LMB  Fill region    MMB / Space LMB  Pan    Wheel  Zoom",
+            3 => "LMB  Sample color (back to Brush)    MMB / Space LMB  Pan    Wheel  Zoom",
+            _ => "LMB  Paint squares (ignores the brush)    MMB / Space LMB  Pan    Wheel  Zoom",
+        };
+    }
     match core.active_tool {
         0 => "LMB  Paint    Shift LMB  Line    RMB  Brush menu    MMB  Orbit    Shift MMB  Pan    Shift Wheel  Radius",
         1 => "LMB  Erase    Shift LMB  Line    MMB  Orbit    Shift Wheel  Radius",
