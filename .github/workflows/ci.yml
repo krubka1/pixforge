@@ -73,8 +73,17 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # GitHub's Linux runners have no GPU. Mesa's lavapipe is a software
+      # Vulkan driver, so the offscreen renderer tests run there too.
+      - name: Install a software Vulkan driver
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
+
+      # Without this the renderer tests skip themselves when no GPU is found.
       - name: cargo test
         run: cargo test --locked
+        env:
+          PIXFORGE_REQUIRE_GPU: "1"
 
       # macOS and Linux have no installer yet (the release ships an MSI
       # only), so CI hands out a plain archive for testers: the binary
