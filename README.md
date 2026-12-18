@@ -75,9 +75,10 @@ as well as the exported normal map.
   **Texture → Smart UV Unwrap…** cuts the model into flat pieces along sharp
   bends, packs them with no overlaps at even texel density, and moves your
   existing paint onto the new layout.
-- **Stickers (decals).** Put an image on the model with the toolbar's
-  picture button, **Layers → … → New Decal from Image…**, or by dropping an
-  image file onto the model. It gets its own layer and a frame with handles
+- **Stickers (decals).** Put an image on the model from the toolbar's
+  picture button (it lists your recent sticker images; one click places
+  one, **Browse…** picks a new one), **Layers → … → New Decal from Image…**,
+  or by dropping an image file onto the model. It gets its own layer and a frame with handles
   in the 3D view: drag inside to move it over the surface, drag a corner to
   resize, an edge to stretch, the knob to rotate (Shift snaps to 15°), or
   click elsewhere on the model to put it there. It stays off back faces and
@@ -292,8 +293,9 @@ count and a 256 MiB byte budget — the most recent step is always kept.
 and layer images · GIMP `.gbr` (v1/v2, depth 1 or 4) and image-mask brushes ·
 `.gpl`, `.pal` and text palettes
 
-**Save** `.pixforge` — a custom little-endian binary (version 8) with the mesh
-geometry and each layer's atlas (and mask and decal image, if any) embedded as PNG. Older versions load with
+**Save** `.pixforge` — a custom little-endian binary (version 10) with the mesh
+geometry, each layer's atlas (and mask and decal image, if any) embedded as PNG,
+and the pixel look's settings. Older versions load with
 defaults; unknown future versions are rejected.
 
 **Export** `.glb` (5 packed maps) · `.png` flattened albedo atlas · texture
