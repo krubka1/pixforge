@@ -303,6 +303,13 @@ fn update_geometry(core: &mut Core, geom: MeshData) {
     let Some(mesh) = core.mesh.as_mut() else {
         return;
     };
+    // Add-ons before 1.1.0 send the mesh again after every texture update,
+    // unchanged. Rebuilding for it re-projects the decals, which counts as
+    // an edit, which sends textures, which brings the mesh back: a loop
+    // that kept the app busy for as long as Blender stayed linked.
+    if same_geometry(mesh, &geom) {
+        return;
+    }
     mesh.positions = geom.positions;
     mesh.normals = geom.normals;
     mesh.uvs = geom.uvs;
@@ -321,6 +328,14 @@ fn update_geometry(core: &mut Core, geom: MeshData) {
         "Updated geometry from Blender ({} triangles)",
         super::shell::group_thousands(tris)
     );
+}
+
+/// Whether `geom` would change nothing about `mesh`'s surface or UVs.
+fn same_geometry(mesh: &MeshData, geom: &MeshData) -> bool {
+    mesh.indices == geom.indices
+        && mesh.uvs == geom.uvs
+        && mesh.positions == geom.positions
+        && mesh.normals == geom.normals
 }
 
 /// "Blender sent a new object — replace the document?"
@@ -537,6 +552,31 @@ mod tests {
         assert!(ADDON_SOURCE.contains("bl_info"));
         assert!(ADDON_SOURCE.contains(&format!("PROTOCOL = {}", crate::livelink::PROTOCOL)));
         assert!(ADDON_SOURCE.contains(&format!("DEFAULT_PORT = {}", crate::livelink::DEFAULT_PORT)));
+    }
+
+    #[test]
+    fn an_unchanged_mesh_is_recognised() {
+        let mesh = MeshData {
+            positions: vec![glam::Vec3::ZERO, glam::Vec3::X, glam::Vec3::Y],
+            normals: vec![glam::Vec3::Z; 3],
+            uvs: vec![(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)],
+            indices: vec![0, 1, 2],
+            ..MeshData::default()
+        }
+        .with_texture(crate::io::TextureData {
+            width: 1,
+            height: 1,
+            rgba: vec![255; 4],
+        });
+        let mut same = mesh.clone();
+        same.layers.clear(); // layers don't travel with geometry
+        assert!(same_geometry(&mesh, &same));
+        let mut moved = same.clone();
+        moved.positions[0].x += 0.001;
+        assert!(!same_geometry(&mesh, &moved));
+        let mut new_uvs = same;
+        new_uvs.uvs[0].0 += 0.001;
+        assert!(!same_geometry(&mesh, &new_uvs));
     }
 
     #[test]

@@ -43,7 +43,7 @@ impl PixForgeApp {
         let pal = UiPalette::of(ui);
         ui.painter().rect_filled(ui.max_rect(), 0.0, pal.gap);
 
-        self.top_bar(ui);
+        super::perf::section("top bar", || self.top_bar(ui));
 
         egui::Panel::bottom("status_bar")
             .exact_size(22.0)
@@ -53,7 +53,9 @@ impl PixForgeApp {
                     .fill(pal.header)
                     .inner_margin(egui::Margin::symmetric(10, 0)),
             )
-            .show(ui, |ui| status_bar_ui(ui, &mut self.core));
+            .show(ui, |ui| {
+                super::perf::section("status bar", || status_bar_ui(ui, &mut self.core))
+            });
 
         if self.core.show_tool_strip {
             egui::Panel::left("tool_rail")
@@ -70,13 +72,17 @@ impl PixForgeApp {
             .size_range(280.0..=640.0)
             .show_separator_line(false)
             .frame(egui::Frame::NONE)
-            .show(ui, |ui| sidebar_ui(ui, &mut self.core));
+            .show(ui, |ui| {
+                super::perf::section("sidebar", || sidebar_ui(ui, &mut self.core))
+            });
 
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
-            .show(ui, |ui| workspace_ui(ui, &mut self.core));
+            .show(ui, |ui| {
+                super::perf::section("workspace", || workspace_ui(ui, &mut self.core))
+            });
 
-        self.floating_windows(ui);
+        super::perf::section("floating windows", || self.floating_windows(ui));
 
         if let Some(cmd) = self.core.command.take() {
             match cmd {
@@ -844,11 +850,13 @@ fn sidebar_ui(ui: &mut Ui, core: &mut Core) {
         .exact_size(52.0 + rows * 48.0)
         .show_separator_line(false)
         .frame(area_frame(ui, 6))
-        .show(ui, |ui| layers_block_ui(ui, core));
+        .show(ui, |ui| {
+            super::perf::section("layers", || layers_block_ui(ui, core))
+        });
 
     area_frame(ui, 0).show(ui, |ui| {
         ui.set_min_size(ui.available_size());
-        properties_ui(ui, core);
+        super::perf::section("properties", || properties_ui(ui, core));
     });
 }
 
@@ -1093,7 +1101,7 @@ fn workspace_ui(ui: &mut Ui, core: &mut Core) {
             match core.layout.workspace {
                 Workspace::View3d => {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                        viewport_ui(ui, core)
+                        super::perf::section("3D view", || viewport_ui(ui, core))
                     });
                 }
                 Workspace::Texture2d => {
@@ -1108,7 +1116,7 @@ fn workspace_ui(ui: &mut Ui, core: &mut Core) {
                     let right =
                         egui::Rect::from_min_max(egui::pos2(mid + 1.0, rect.top()), rect.max);
                     ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
-                        viewport_ui(ui, core)
+                        super::perf::section("3D view", || viewport_ui(ui, core))
                     });
                     ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
                         texture_area(ui, core)
@@ -1126,7 +1134,7 @@ fn texture_area(ui: &mut Ui, core: &mut Core) {
         .inner_margin(egui::Margin::same(4))
         .show(ui, |ui| {
             ui.set_min_size(ui.available_size());
-            super::canvas2d::texture_ui(ui, core)
+            super::perf::section("2D view", || super::canvas2d::texture_ui(ui, core))
         });
 }
 

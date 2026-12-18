@@ -71,13 +71,17 @@ def main():
 
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline and ll._tick() is not None:
+        bpy.context.view_layer.update()  # fire depsgraph handlers, as the UI would
         time.sleep(0.05)
 
     kinds = [k for k, _ in received]
     hello = next(p for k, p in received if k == ll.KIND_HELLO)
     version = ".".join(map(str, ll.bl_info["version"]))
     assert f"add-on {version}".encode() in hello, f"HELLO lacks the add-on version: {hello!r}"
-    assert ll.KIND_MESH in kinds, f"no MESH sent: {kinds}"
+    assert kinds.count(ll.KIND_MESH) == 1, (
+        f"expected one MESH (the link), got {kinds.count(ll.KIND_MESH)}: texture updates "
+        "must not echo the mesh back (PixForge would rebuild on each one)"
+    )
     assert ll.KIND_UNWRAPPED in kinds, f"no UNWRAPPED reply: {kinds}"
     assert ll.UV_MAP_NAME in obj.data.uv_layers, "unwrap didn't add the PixForge UV map"
     assert ll.STATE.textures_received == 2, (

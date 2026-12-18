@@ -9,6 +9,7 @@ use canvas2d::Canvas2D;
 mod decals;
 mod live;
 mod panels;
+mod perf;
 mod shell;
 mod thumbs;
 mod uvfix;
@@ -89,6 +90,7 @@ pub struct PixForgeApp {
     /// builds and older files keep loading their other settings.
     dock_state: DockState<Panel>,
     core: Core,
+    perf: perf::Perf,
 }
 
 /// Built at, triangle, anchor position, the unwrap, and its phase field:
@@ -2198,7 +2200,11 @@ impl PixForgeApp {
         install_fonts(&cc.egui_ctx);
         apply_theme(&cc.egui_ctx, core.theme_pref);
 
-        Self { dock_state, core }
+        Self {
+            dock_state,
+            core,
+            perf: Default::default(),
+        }
     }
 
     fn open_model(&mut self, path: &str) {
@@ -2641,7 +2647,20 @@ impl eframe::App for PixForgeApp {
         save_palettes(&self.core.palettes);
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        if !self.perf.enabled() {
+            return self.frame_ui(ui, frame);
+        }
+        let start = std::time::Instant::now();
+        self.frame_ui(ui, frame);
+        let busy = ui.input(|i| i.pointer.any_down());
+        let core = &self.core;
+        self.perf.frame(start, busy, || perf::describe(core));
+    }
+}
+
+impl PixForgeApp {
+    fn frame_ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         if let Some(path) = self.core.startup_open.take() {
             if path.to_ascii_lowercase().ends_with(".pixforge") {
                 self.open_project(&path);
@@ -2656,26 +2675,26 @@ impl eframe::App for PixForgeApp {
         // Capture a pending shortcut binding before the app's own key handlers
         // run, so a key meant for recording never triggers an action.
         self.capture_binding(ui);
-        self.handle_shortcuts(ui);
+        perf::section("shortcuts", || self.handle_shortcuts(ui));
         self.shell(ui);
 
         if self.core.recovery_prompt {
             self.recovery_dialog(ui);
         }
         let busy = self.core.recovery_prompt || self.core.stroke.is_some();
-        if let Some(due) =
+        if let Some(due) = perf::section("autosave", || {
             self.core
                 .autosave
                 .tick(self.core.history.edits, self.core.mesh.as_ref(), busy)
-        {
+        }) {
             ui.ctx().request_repaint_after(due);
         }
-        live::tick(&mut self.core, ui.ctx());
+        perf::section("live link", || live::tick(&mut self.core, ui.ctx()));
         live::confirm_modal(ui.ctx(), &mut self.core);
-        uvfix::tick(&mut self.core);
+        perf::section("uv check", || uvfix::tick(&mut self.core));
         uvfix::dialog(ui.ctx(), &mut self.core);
-        decals::tick(ui.ctx(), &mut self.core);
-        if poll_bake(&mut self.core) {
+        perf::section("decals", || decals::tick(ui.ctx(), &mut self.core));
+        if perf::section("bake poll", || poll_bake(&mut self.core)) {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(100));
         }
