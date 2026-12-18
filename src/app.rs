@@ -229,6 +229,9 @@ struct Core {
     /// 2D strokes stay inside the UV island they start on. Off: paint the
     /// atlas freely, margins included.
     clip_2d_to_island: bool,
+    /// Images last used as stickers, newest first (the toolbar's sticker
+    /// panel shows them).
+    recent_stickers: Vec<String>,
     /// 3D viewport UV checkerboard / grid overlays (shader-driven).
     show_uv_checker_3d: bool,
     show_uv_grid_3d: bool,
@@ -828,6 +831,8 @@ struct UiMemory {
     show_pixel_grid: Option<bool>,
     #[serde(default)]
     clip_2d_to_island: Option<bool>,
+    #[serde(default)]
+    recent_stickers: Option<Vec<String>>,
 }
 
 /// Decode `Shortcuts`, falling back to the stock defaults if the stored blob
@@ -2080,6 +2085,7 @@ impl PixForgeApp {
             show_uv_overlay: true,
             show_pixel_grid: true,
             clip_2d_to_island: true,
+            recent_stickers: Vec::new(),
             show_uv_checker_3d: false,
             show_uv_grid_3d: false,
             split_lock: false,
@@ -2143,6 +2149,7 @@ impl PixForgeApp {
             core.show_uv_overlay = mem.show_uv_overlay;
             core.show_pixel_grid = mem.show_pixel_grid.unwrap_or(true);
             core.clip_2d_to_island = mem.clip_2d_to_island.unwrap_or(true);
+            core.recent_stickers = mem.recent_stickers.unwrap_or_default();
             core.show_uv_checker_3d = mem.show_uv_checker_3d;
             core.show_uv_grid_3d = mem.show_uv_grid_3d;
             // Legacy `BrushShape` code (Round/Square/Diamond/Texture) →
@@ -2359,6 +2366,7 @@ impl PixForgeApp {
             show_uv_overlay: self.core.show_uv_overlay,
             show_pixel_grid: Some(self.core.show_pixel_grid),
             clip_2d_to_island: Some(self.core.clip_2d_to_island),
+            recent_stickers: Some(self.core.recent_stickers.clone()),
             show_uv_checker_3d: self.core.show_uv_checker_3d,
             show_uv_grid_3d: self.core.show_uv_grid_3d,
             brush_shape: self.core.brush.kind.shape_code(),
@@ -6670,6 +6678,7 @@ mod tests {
             brush_entry: Some(("Wood".into(), "Grain".into())),
             show_pixel_grid: Some(false),
             clip_2d_to_island: None,
+            recent_stickers: None,
         };
 
         let bytes = rmp_serde::to_vec(&mem).expect("serialize");

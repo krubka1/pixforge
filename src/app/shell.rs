@@ -667,25 +667,43 @@ fn tool_rail_ui(ui: &mut Ui, core: &mut Core) {
             }
         }
         ui.add_space(6.0);
-        if sticker_button(ui, core.mesh.is_some())
-            .on_hover_text("Add a sticker: place an image on the model, then move, resize and rotate it (you can also drop an image file onto the model)")
-            .clicked()
-        {
-            core.command = Some(AppCommand::NewDecal);
-        }
+        let sticker = sticker_button(ui, core.mesh.is_some()).on_hover_text(
+            "Stickers: place an image on the model, then move, resize and rotate it",
+        );
+        super::decals::sticker_panel(&sticker, core);
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
             let pal = UiPalette::of(ui);
             let (can_undo, can_redo) = (core.history.can_undo(), core.history.can_redo());
             let tint = |on: bool| if on { pal.chrome_text } else { pal.card_border };
-            let redo_tip = format!("Redo ({})", core.shortcuts.get(ShortcutAction::Redo).label());
-            let undo_tip = format!("Undo ({})", core.shortcuts.get(ShortcutAction::Undo).label());
-            if icon_button(ui, &core.icons.redo.clone(), 17.0, can_redo, tint(can_redo), &redo_tip)
-                .clicked()
+            let redo_tip = format!(
+                "Redo ({})",
+                core.shortcuts.get(ShortcutAction::Redo).label()
+            );
+            let undo_tip = format!(
+                "Undo ({})",
+                core.shortcuts.get(ShortcutAction::Undo).label()
+            );
+            if icon_button(
+                ui,
+                &core.icons.redo.clone(),
+                17.0,
+                can_redo,
+                tint(can_redo),
+                &redo_tip,
+            )
+            .clicked()
             {
                 redo_action(core);
             }
-            if icon_button(ui, &core.icons.undo.clone(), 17.0, can_undo, tint(can_undo), &undo_tip)
-                .clicked()
+            if icon_button(
+                ui,
+                &core.icons.undo.clone(),
+                17.0,
+                can_undo,
+                tint(can_undo),
+                &undo_tip,
+            )
+            .clicked()
             {
                 undo_action(core);
             }

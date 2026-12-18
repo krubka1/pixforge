@@ -29,6 +29,11 @@ const MAX_DECAL_SIDE: u32 = 2048;
 #[derive(Default)]
 pub(super) struct DecalState {
     drag: Option<Drag>,
+    /// Thumbnails for the sticker panel, by path.
+    thumbs: std::collections::HashMap<String, Thumb>,
+    /// Thumbnails decoded off the UI thread.
+    thumb_rx: Option<std::sync::mpsc::Receiver<(String, Option<egui::ColorImage>)>>,
+    thumb_tx: Option<std::sync::mpsc::Sender<(String, Option<egui::ColorImage>)>>,
     /// The layer was last rendered as a fast preview; render it in full
     /// once interaction stops.
     needs_full: bool,
@@ -292,15 +297,180 @@ pub(super) fn prompt_new_decal(core: &mut Core) {
     else {
         return;
     };
-    match load_decal_image(&path) {
+    add_from_path(core, &path, None);
+}
+
+/// Loads `path` as a new sticker layer (at `spot`, or the middle of the
+/// view) and remembers it in the recent list.
+fn add_from_path(
+    core: &mut Core,
+    path: &std::path::Path,
+    spot: Option<(glam::Vec3, glam::Vec3, glam::Vec3)>,
+) {
+    match load_decal_image(path) {
         Ok(img) => {
             let name = path
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "Decal".to_string());
-            add_decal_layer(core, img, &name);
+            add_decal_layer_at(core, img, &name, spot);
+            remember(&mut core.recent_stickers, &path.to_string_lossy());
         }
-        Err(e) => core.status = format!("Couldn't open the image: {e}"),
+        Err(e) => core.status = format!("Couldn't open {}: {e}", path.display()),
+    }
+}
+
+/// How many images the sticker panel remembers.
+const RECENT_STICKERS: usize = 12;
+
+fn remember(recent: &mut Vec<String>, path: &str) {
+    recent.retain(|p| p != path);
+    recent.insert(0, path.to_string());
+    recent.truncate(RECENT_STICKERS);
+}
+
+enum Thumb {
+    Loading,
+    Ready(egui::TextureHandle),
+    Missing,
+}
+
+/// Thumbnail side in the sticker panel, in points.
+const THUMB: f32 = 58.0;
+
+/// The toolbar's sticker panel: recent images (one click places one), a
+/// Browse button and the drag-and-drop hint. Opens beside `button`.
+pub(super) fn sticker_panel(button: &egui::Response, core: &mut Core) {
+    egui::Popup::from_toggle_button_response(button)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .align(egui::RectAlign::RIGHT_START)
+        .gap(6.0)
+        .show(|ui| {
+            let width = THUMB * 4.0 + 6.0 * 3.0;
+            ui.set_width(width);
+            ui.label(egui::RichText::new("Stickers").strong());
+            ui.add_space(4.0);
+            receive_thumbs(ui.ctx(), &mut core.decals);
+            let mut chosen = None;
+            let mut gone = Vec::new();
+            if core.recent_stickers.is_empty() {
+                ui_kit::hint(ui, "Images you use as stickers show up here.");
+            } else {
+                let recent = core.recent_stickers.clone();
+                for row in recent.chunks(4) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        for path in row {
+                            match thumb_cell(ui, &mut core.decals, path) {
+                                Cell::Clicked => chosen = Some(path.clone()),
+                                Cell::Missing => gone.push(path.clone()),
+                                Cell::Idle => {}
+                            }
+                        }
+                    });
+                    ui.add_space(2.0);
+                }
+            }
+            core.recent_stickers.retain(|p| !gone.contains(p));
+            ui.add_space(6.0);
+            if ui_kit::button_wide(ui, "Browse…", ui_kit::Btn::Normal).clicked() {
+                ui.close();
+                core.command = Some(super::shell::AppCommand::NewDecal);
+            }
+            ui.add_space(2.0);
+            ui_kit::hint(ui, "Or drop an image file onto the model.");
+            if let Some(path) = chosen {
+                ui.close();
+                add_from_path(core, std::path::Path::new(&path), None);
+            }
+        });
+}
+
+enum Cell {
+    Idle,
+    Clicked,
+    Missing,
+}
+
+fn thumb_cell(ui: &mut Ui, state: &mut DecalState, path: &str) -> Cell {
+    if !state.thumbs.contains_key(path) {
+        request_thumb(ui.ctx(), state, path);
+    }
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(THUMB, THUMB), egui::Sense::click());
+    let pal = UiPalette::of(ui);
+    let p = ui.painter();
+    p.rect_filled(rect, RADIUS_CONTROL, pal.field);
+    match state.thumbs.get(path) {
+        Some(Thumb::Ready(tex)) => {
+            let size = tex.size_vec2();
+            let fit = (rect.shrink(4.0).size() / size).min_elem();
+            let img = egui::Rect::from_center_size(rect.center(), size * fit);
+            p.image(
+                tex.id(),
+                img,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+        }
+        Some(Thumb::Missing) => return Cell::Missing,
+        _ => {}
+    }
+    if resp.hovered() {
+        p.rect_stroke(
+            rect,
+            RADIUS_CONTROL,
+            egui::Stroke::new(1.5, pal.card_border_active),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let name = std::path::Path::new(path)
+        .file_name()
+        .map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
+    if resp.on_hover_text(name).clicked() {
+        Cell::Clicked
+    } else {
+        Cell::Idle
+    }
+}
+
+fn request_thumb(ctx: &egui::Context, state: &mut DecalState, path: &str) {
+    if state.thumb_tx.is_none() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        state.thumb_tx = Some(tx);
+        state.thumb_rx = Some(rx);
+    }
+    let Some(tx) = state.thumb_tx.clone() else {
+        return;
+    };
+    state.thumbs.insert(path.to_string(), Thumb::Loading);
+    let (path, ctx) = (path.to_string(), ctx.clone());
+    std::thread::spawn(move || {
+        let img = image::open(&path).ok().map(|img| {
+            let t = img.thumbnail(128, 128).to_rgba8();
+            egui::ColorImage::from_rgba_unmultiplied(
+                [t.width() as usize, t.height() as usize],
+                t.as_raw(),
+            )
+        });
+        let _ = tx.send((path, img));
+        ctx.request_repaint();
+    });
+}
+
+fn receive_thumbs(ctx: &egui::Context, state: &mut DecalState) {
+    let Some(rx) = state.thumb_rx.as_ref() else {
+        return;
+    };
+    while let Ok((path, img)) = rx.try_recv() {
+        let thumb = match img {
+            Some(img) => Thumb::Ready(ctx.load_texture(
+                format!("sticker_thumb:{path}"),
+                img,
+                egui::TextureOptions::LINEAR,
+            )),
+            None => Thumb::Missing,
+        };
+        state.thumbs.insert(path, thumb);
     }
 }
 
@@ -335,21 +505,8 @@ pub(super) fn handle_drop(ui: &Ui, rect: egui::Rect, core: &mut Core) {
             let up = core.viewport.as_ref()?.camera.up;
             Some((hit.position, n, up))
         });
-        match load_decal_image(&path) {
-            Ok(img) => {
-                let name = path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "Decal".to_string());
-                add_decal_layer_at(core, img, &name, spot);
-            }
-            Err(e) => core.status = format!("Couldn't open {}: {e}", path.display()),
-        }
+        add_from_path(core, &path, spot);
     }
-}
-
-pub(super) fn add_decal_layer(core: &mut Core, image: TextureData, name: &str) {
-    add_decal_layer_at(core, image, name, None);
 }
 
 fn add_decal_layer_at(
@@ -806,6 +963,20 @@ pub(super) fn tick(ctx: &egui::Context, core: &mut Core) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_stickers_are_newest_first_unique_and_capped() {
+        let mut r = Vec::new();
+        for i in 0..20 {
+            remember(&mut r, &format!("/img{i}.png"));
+        }
+        assert_eq!(r.len(), RECENT_STICKERS);
+        assert_eq!(r[0], "/img19.png");
+        remember(&mut r, "/img15.png");
+        assert_eq!(r[0], "/img15.png");
+        assert_eq!(r.iter().filter(|p| *p == "/img15.png").count(), 1);
+        assert_eq!(r.len(), RECENT_STICKERS);
+    }
 
     fn square_frame() -> Frame {
         let p = egui::pos2;
