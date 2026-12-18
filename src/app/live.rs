@@ -265,7 +265,7 @@ fn adopt(core: &mut Core, object: String, mut mesh: MeshData) {
     core.center = center;
     core.mesh = Some(mesh);
     core.needs_fit = true;
-    core.canvas2d.needs_fit = true;
+    core.canvas2d.refit();
     core.needs_texture_upload = true;
     core.needs_material_upload = true;
     core.preview_gen += 1;

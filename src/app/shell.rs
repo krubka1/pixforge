@@ -1038,7 +1038,7 @@ fn texture_area(ui: &mut Ui, core: &mut Core) {
         .inner_margin(egui::Margin::same(4))
         .show(ui, |ui| {
             ui.set_min_size(ui.available_size());
-            texture_ui(ui, core)
+            super::canvas2d::texture_ui(ui, core)
         });
 }
 
