@@ -28,6 +28,9 @@ pub(super) struct LiveState {
     object: Option<String>,
     /// Name the add-on reported when it connected.
     client: Option<String>,
+    /// Set when the connected add-on is older than the one bundled here:
+    /// what to tell the user.
+    outdated: Option<String>,
     /// Base-colour image Blender sent for an object, used as its first layer.
     seed: Option<(String, TextureData)>,
     /// A new object waiting for "replace the current document?".
@@ -48,6 +51,7 @@ impl Default for LiveState {
             max_side: 2048,
             object: None,
             client: None,
+            outdated: None,
             seed: None,
             pending: None,
             declined: None,
@@ -122,7 +126,11 @@ pub(super) fn tick(core: &mut Core, ctx: &egui::Context) {
     for msg in link.poll() {
         match msg {
             Incoming::Connected { client } => {
-                core.status = format!("{client} connected over the live link");
+                core.live.outdated = outdated_addon_message(&client);
+                core.status = match &core.live.outdated {
+                    Some(warn) => warn.clone(),
+                    None => format!("{client} connected over the live link"),
+                };
                 core.live.client = Some(client);
                 core.live.declined = None;
                 core.live.sent = None;
@@ -130,6 +138,7 @@ pub(super) fn tick(core: &mut Core, ctx: &egui::Context) {
             Incoming::Disconnected { reason } => {
                 core.status = format!("Live link: {reason}");
                 core.live.client = None;
+                core.live.outdated = None;
                 core.live.pending = None;
             }
             Incoming::Image { object, texture } => core.live.seed = Some((object, texture)),
@@ -357,6 +366,9 @@ pub(super) fn menu_ui(ui: &mut Ui, core: &mut Core) {
         "Waiting for Blender…".to_string()
     };
     ui.label(egui::RichText::new(state).color(pal.chrome_text_weak));
+    if let Some(warn) = core.live.outdated.as_deref().filter(|_| core.live.is_connected()) {
+        ui.label(egui::RichText::new(warn).color(ui.visuals().warn_fg_color));
+    }
     ui.separator();
     if running {
         if ui.button("Stop Live Link").clicked() {
@@ -406,6 +418,41 @@ pub(super) fn menu_ui(ui: &mut Ui, core: &mut Core) {
     }
 }
 
+/// `major.minor.patch` from the bundled add-on's `bl_info`.
+fn bundled_addon_version() -> Option<(u32, u32, u32)> {
+    let line = ADDON_SOURCE.lines().find(|l| l.trim_start().starts_with("\"version\":"))?;
+    let inner = line.split_once('(')?.1.split_once(')')?.0;
+    parse_version(inner, ',')
+}
+
+fn parse_version(s: &str, sep: char) -> Option<(u32, u32, u32)> {
+    let mut it = s.split(sep).map(|p| p.trim().parse::<u32>());
+    let v = (it.next()?.ok()?, it.next()?.ok()?, it.next()?.ok()?);
+    Some(v)
+}
+
+/// The warning to show when the add-on that connected (`client` is its
+/// HELLO text, "Blender 5.3.1 · add-on 1.1.1") is older than the bundled
+/// one. Add-ons before 1.1.1 don't report a version at all.
+fn outdated_addon_message(client: &str) -> Option<String> {
+    let bundled = bundled_addon_version()?;
+    let theirs = client
+        .rsplit_once("add-on ")
+        .and_then(|(_, v)| parse_version(v, '.'));
+    if theirs.is_some_and(|v| v >= bundled) {
+        return None;
+    }
+    let (a, b, c) = bundled;
+    let have = match theirs {
+        Some((x, y, z)) => format!("add-on {x}.{y}.{z}"),
+        None => "an older add-on".to_string(),
+    };
+    Some(format!(
+        "Blender has {have}; this PixForge ships {a}.{b}.{c}. \
+         Live Link › Save Blender Add-on…, then reinstall it in Blender"
+    ))
+}
+
 fn save_addon(core: &mut Core) {
     let Some(path) = rfd::FileDialog::new()
         .add_filter("Blender add-on", &["py"])
@@ -445,5 +492,18 @@ mod tests {
         assert!(ADDON_SOURCE.contains("bl_info"));
         assert!(ADDON_SOURCE.contains(&format!("PROTOCOL = {}", crate::livelink::PROTOCOL)));
         assert!(ADDON_SOURCE.contains(&format!("DEFAULT_PORT = {}", crate::livelink::DEFAULT_PORT)));
+    }
+
+    #[test]
+    fn outdated_addons_are_flagged() {
+        let (a, b, c) = bundled_addon_version().expect("bl_info version parses");
+        let same = format!("Blender 5.3.1 · add-on {a}.{b}.{c}");
+        assert_eq!(outdated_addon_message(&same), None);
+        let newer = format!("Blender 5.3.1 · add-on {a}.{b}.{}", c + 1);
+        assert_eq!(outdated_addon_message(&newer), None);
+        // 1.0.x and 1.1.0 only sent "Blender <version>".
+        assert!(outdated_addon_message("Blender 5.3.1").is_some());
+        assert!(outdated_addon_message("Blender 4.2.0 · add-on 0.9.0").is_some());
+        assert!(outdated_addon_message("Blender 4.2.0 · add-on garbage").is_some());
     }
 }

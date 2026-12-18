@@ -697,7 +697,11 @@ if bpy is not None:
                     )
                     return {"CANCELLED"}
                 STATE.link.send(
-                    KIND_HELLO, encode_hello(f"Blender {bpy.app.version_string}")
+                    KIND_HELLO,
+                    encode_hello(
+                        f"Blender {bpy.app.version_string} · add-on "
+                        + ".".join(map(str, bl_info["version"]))
+                    ),
                 )
                 if not bpy.app.timers.is_registered(_tick):
                     bpy.app.timers.register(_tick, first_interval=0.05)
