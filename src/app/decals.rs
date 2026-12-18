@@ -787,6 +787,13 @@ pub(super) fn panel_ui(ui: &mut Ui, core: &mut Core) {
 
 /// Per frame: finish a preview render once the pointer is released
 /// anywhere (a slider drag ends outside the viewport too).
+impl DecalState {
+    /// A gizmo drag is in progress (the layer rebuilds every frame).
+    pub(super) fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+}
+
 pub(super) fn tick(ctx: &egui::Context, core: &mut Core) {
     if core.decals.needs_full
         && core.decals.drag.is_none()

@@ -112,6 +112,11 @@ impl PixForgeApp {
                     )
                     .ui(ui, |ui| {
                         ui.set_min_height(32.0);
+                        // Each title gets its own padded hit area, so the gap
+                        // between titles is clearly wider than the space
+                        // inside one ("Live Link").
+                        ui.spacing_mut().button_padding = egui::vec2(8.0, 4.0);
+                        ui.spacing_mut().item_spacing.x = 2.0;
                         self.menus(ui);
                         ui.add_space(12.0);
                         workspace_tabs(ui, &mut self.core.layout.workspace);
@@ -146,6 +151,8 @@ impl PixForgeApp {
     }
 
     fn menus(&mut self, ui: &mut Ui) {
+        /// Room for the longest label plus a gap before its shortcut.
+        const MENU_MIN_W: f32 = 220.0;
         ui.style_mut().visuals.widgets.inactive.fg_stroke.color =
             UiPalette::of(ui).chrome_text_weak;
         let sc = self.core.shortcuts.clone();
@@ -165,6 +172,7 @@ impl PixForgeApp {
             .is_some_and(|m| !m.layers.is_empty());
 
         ui.menu_button("File", |ui| {
+            ui.set_min_width(MENU_MIN_W);
             if ui
                 .add(egui::Button::new("Open Model…").shortcut_text(key(ShortcutAction::OpenModel)))
                 .on_hover_text("Load a .gltf / .glb to paint")
@@ -205,6 +213,7 @@ impl PixForgeApp {
             }
             ui.separator();
             ui.menu_button("Import", |ui| {
+                ui.set_min_width(MENU_MIN_W);
                 if ui
                     .add_enabled(has_layers, egui::Button::new("Image to Active Layer…"))
                     .on_hover_text("Fit a PNG/JPG onto the active layer")
@@ -236,6 +245,7 @@ impl PixForgeApp {
                 }
             });
             ui.menu_button("Export", |ui| {
+                ui.set_min_width(MENU_MIN_W);
                 if ui
                     .add_enabled(has_mesh, egui::Button::new("Model (.glb)…"))
                     .on_hover_text("Bake every layer (albedo, material, height) into a .glb")
@@ -254,6 +264,7 @@ impl PixForgeApp {
                 }
                 ui.separator();
                 ui.menu_button("Texture Set (PNGs)", |ui| {
+                    ui.set_min_width(MENU_MIN_W);
                     for preset in crate::export::ExportPreset::ALL {
                         let current = preset == self.core.export_preset;
                         let label = if current {
@@ -280,6 +291,7 @@ impl PixForgeApp {
         });
 
         ui.menu_button("Edit", |ui| {
+            ui.set_min_width(MENU_MIN_W);
             if ui
                 .add_enabled(
                     self.core.history.can_undo(),
@@ -324,6 +336,7 @@ impl PixForgeApp {
         });
 
         ui.menu_button("View", |ui| {
+            ui.set_min_width(MENU_MIN_W);
             let ws = &mut self.core.layout.workspace;
             ui.radio_value(ws, Workspace::View3d, "Paint 3D");
             ui.radio_value(ws, Workspace::Texture2d, "Paint 2D");
@@ -349,11 +362,18 @@ impl PixForgeApp {
             }
         });
 
-        ui.menu_button("Texture", |ui| texture_menu_ui(ui, &mut self.core));
+        ui.menu_button("Texture", |ui| {
+            ui.set_min_width(MENU_MIN_W);
+            texture_menu_ui(ui, &mut self.core)
+        });
 
-        ui.menu_button("Live Link", |ui| super::live::menu_ui(ui, &mut self.core));
+        ui.menu_button("Live Link", |ui| {
+            ui.set_min_width(MENU_MIN_W);
+            super::live::menu_ui(ui, &mut self.core)
+        });
 
         ui.menu_button("Help", |ui| {
+            ui.set_min_width(MENU_MIN_W);
             if ui.button("Keyboard Shortcuts…").clicked() {
                 ui.close();
                 self.core.prefs_tab = PrefsTab::Shortcuts;
@@ -381,12 +401,17 @@ impl PixForgeApp {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .fixed_size([620.0, 460.0])
+            .fixed_size([620.0, 420.0])
             .constrain(true)
             .frame(
                 egui::Frame::window(ui.style())
                     .fill(UiPalette::of(ui).area)
-                    .inner_margin(egui::Margin::same(0)),
+                    .inner_margin(egui::Margin {
+                        left: 6,
+                        right: 6,
+                        top: 6,
+                        bottom: 6,
+                    }),
             )
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center())

@@ -3090,10 +3090,15 @@ impl PixForgeApp {
 fn prefs_ui(ui: &mut Ui, core: &mut Core) {
     use crate::ui_kit;
     egui::Panel::left("prefs_category")
-        .exact_size(120.0)
+        .exact_size(130.0)
         .resizable(false)
-        .show_separator_line(false)
-        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(4, 6)))
+        .show_separator_line(true)
+        .frame(egui::Frame::new().inner_margin(egui::Margin {
+            left: 0,
+            right: 8,
+            top: 4,
+            bottom: 0,
+        }))
         .show(ui, |ui| {
             let pal = UiPalette::of(ui);
             ui.spacing_mut().item_spacing.y = 2.0;
@@ -3133,7 +3138,12 @@ fn prefs_ui(ui: &mut Ui, core: &mut Core) {
         });
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 6)))
+        .frame(egui::Frame::new().inner_margin(egui::Margin {
+            left: 8,
+            right: 2,
+            top: 4,
+            bottom: 0,
+        }))
         .show(ui, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("prefs_page")
@@ -4587,12 +4597,14 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
     // Push any freshly painted texels to the GPU before the render below: the
     // layers are flattened on the CPU, so upload is the composited atlas.
     if core.needs_texture_upload {
-        if let (Some(tex), renderer) = (
-            core.mesh.as_ref().and_then(|m| m.flattened_atlas()),
-            &mut core.renderer,
-        ) {
-            renderer.update_texture(&tex);
-        }
+        perf::section("3D: full colour upload", || {
+            if let (Some(tex), renderer) = (
+                core.mesh.as_ref().and_then(|m| m.flattened_atlas()),
+                &mut core.renderer,
+            ) {
+                renderer.update_texture(&tex);
+            }
+        });
         core.needs_texture_upload = false;
     }
     // Same for the per-layer material map (roughness/metallic/emissive/ao),
@@ -4607,14 +4619,16 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
     // textures aren't there yet).
     if !core.needs_material_upload {
         if let Some((x0, y0, x1, y1)) = core.material_region {
-            let done = core.mesh.as_ref().is_some_and(|m| {
-                let (fw, fh) = m
-                    .layers
-                    .iter()
-                    .find(|l| l.visible && l.opacity > 0.0)
-                    .map_or((0, 0), |l| (l.texture.width, l.texture.height));
-                m.flattened_maps_region(x0, y0, x1 - x0 + 1, y1 - y0 + 1)
-                    .is_some_and(|maps| core.renderer.update_maps_region(&maps, x0, y0, fw, fh))
+            let done = perf::section("3D: maps region", || {
+                core.mesh.as_ref().is_some_and(|m| {
+                    let (fw, fh) = m
+                        .layers
+                        .iter()
+                        .find(|l| l.visible && l.opacity > 0.0)
+                        .map_or((0, 0), |l| (l.texture.width, l.texture.height));
+                    m.flattened_maps_region(x0, y0, x1 - x0 + 1, y1 - y0 + 1)
+                        .is_some_and(|maps| core.renderer.update_maps_region(&maps, x0, y0, fw, fh))
+                })
             });
             if !done {
                 core.needs_material_upload = true;
@@ -4623,10 +4637,17 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
         }
     }
     if core.needs_material_upload {
-        let due =
-            core.stroke.is_none() || core.last_material_upload.elapsed().as_millis() as u64 >= 30;
+        // A decal drag rebuilds its layer every frame; its material maps
+        // follow at most every 120 ms and settle when the drag ends.
+        let since = core.last_material_upload.elapsed().as_millis() as u64;
+        let due = if core.decals.dragging() {
+            since >= 120
+        } else {
+            core.stroke.is_none() || since >= 30
+        };
         if due {
             core.material_region = None;
+            let _t = perf::Timer::new("3D: full maps upload");
             let material_map = core
                 .mesh
                 .as_ref()

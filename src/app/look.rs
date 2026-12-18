@@ -150,63 +150,73 @@ pub(super) fn look_tab_ui(ui: &mut Ui, core: &mut Core) {
                 Colors::Palette => {
                     palette_strip(ui, &s.palette);
                     ui_kit::prop_row(ui, "", |ui| {
-                        ui_kit::field_sized(
-                            ui,
-                            90.0,
-                            "",
-                            &mut core.look_ui.palette_size,
-                            2..=64,
-                            Fmt::num(0).suffix(" colors"),
-                        );
-                        if ui_kit::button(ui, "From texture", Btn::Normal)
-                            .on_hover_text("Build a palette from the colours you painted (median cut)")
-                            .clicked()
-                        {
-                            if let Some(tex) = core.mesh.as_ref().and_then(|m| m.flattened_atlas_raw()) {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let half = ((ui.available_width() - 4.0) / 2.0).floor();
+                        let from_tex = ui_kit::button_sized(ui, "From texture", half, Btn::Normal)
+                            .on_hover_text(format!(
+                                "Build a palette of {} colours from what you painted",
+                                core.look_ui.palette_size
+                            ));
+                        if from_tex.clicked() {
+                            if let Some(tex) =
+                                core.mesh.as_ref().and_then(|m| m.flattened_atlas_raw())
+                            {
                                 let p = crate::pixel::palette_from(
                                     &tex,
                                     core.look_ui.palette_size as usize,
                                 );
                                 if p.is_empty() {
-                                    core.status = "Nothing painted to take colours from".to_string();
+                                    core.status =
+                                        "Nothing painted to take colours from".to_string();
                                 } else {
-                                    core.status = format!("Palette of {} colours from the texture", p.len());
+                                    core.status =
+                                        format!("Palette of {} colours from the texture", p.len());
                                     new_palette = Some(p);
                                 }
                             }
                         }
-                    });
-                    ui_kit::prop_row(ui, "", |ui| {
-                        ui_kit::menu_button(ui, "From library", |ui| {
-                            for pal in &core.palettes {
-                                if ui
-                                    .button(format!("{}  ({})", pal.name, pal.colors.len()))
-                                    .clicked()
-                                {
-                                    new_palette = Some(
-                                        pal.colors
-                                            .iter()
-                                            .take(crate::pixel::MAX_PALETTE)
-                                            .map(|c| [c[0], c[1], c[2]])
-                                            .collect(),
-                                    );
-                                    ui.close();
+                        let lib = ui_kit::button_sized(ui, "Library  ⏷", half, Btn::Normal)
+                            .on_hover_text("Use a palette from your library");
+                        egui::Popup::menu(&lib)
+                            .style(crate::app::blender_menu_style)
+                            .show(|ui| {
+                                if ui.button("Built-in 16 colours").clicked() {
+                                    new_palette = Some(crate::pixel::DEFAULT_PALETTE.to_vec());
                                 }
-                            }
-                        });
-                        if ui_kit::button(ui, "Default", Btn::Normal)
-                            .on_hover_text("The built-in 16-colour palette")
-                            .clicked()
-                        {
-                            new_palette = Some(crate::pixel::DEFAULT_PALETTE.to_vec());
-                        }
+                                if !core.palettes.is_empty() {
+                                    ui.separator();
+                                }
+                                for pal in &core.palettes {
+                                    if ui
+                                        .button(format!("{}  ({})", pal.name, pal.colors.len()))
+                                        .clicked()
+                                    {
+                                        new_palette = Some(
+                                            pal.colors
+                                                .iter()
+                                                .take(crate::pixel::MAX_PALETTE)
+                                                .map(|c| [c[0], c[1], c[2]])
+                                                .collect(),
+                                        );
+                                    }
+                                }
+                            });
                     });
+                    ui_kit::prop_field(
+                        ui,
+                        "Count",
+                        &mut core.look_ui.palette_size,
+                        2..=64,
+                        Fmt::num(0).suffix(" colors"),
+                    )
+                    .on_hover_text("How many colours From texture picks");
                 }
             }
             if s.colors != Colors::Full {
                 ui_kit::prop_row(ui, "Dither", |ui| {
                     egui::ComboBox::from_id_salt("look_dither")
                         .selected_text(dither_name(s.dither))
+                        .width(ui.available_width())
                         .show_ui(ui, |ui| {
                             for d in [
                                 Dither::Off,
@@ -316,19 +326,27 @@ fn palette_strip(ui: &mut Ui, palette: &[[u8; 3]]) {
     }
     ui_kit::prop_row(ui, "Palette", |ui| {
         let w = ui.available_width().max(40.0);
-        let per_row = 16usize;
-        let side = (w / per_row as f32).floor().clamp(8.0, 16.0);
+        let per_row = palette.len().min(16);
+        let cell_w = w / per_row as f32;
+        let cell_h = 14.0;
         let rows = palette.len().div_ceil(per_row);
         let (rect, resp) = ui.allocate_exact_size(
-            egui::vec2(side * per_row.min(palette.len()) as f32, side * rows as f32),
+            egui::vec2(w, (cell_h * rows as f32).max(ui_kit::ROW_H)),
             egui::Sense::hover(),
         );
+        let top = rect.top() + ((rect.height() - cell_h * rows as f32) / 2.0).max(0.0);
         let painter = ui.painter_at(rect);
         let mut hovered = None;
         for (i, c) in palette.iter().enumerate() {
-            let r = egui::Rect::from_min_size(
-                rect.min + egui::vec2((i % per_row) as f32 * side, (i / per_row) as f32 * side),
-                egui::vec2(side, side),
+            let r = egui::Rect::from_min_max(
+                egui::pos2(
+                    (rect.left() + (i % per_row) as f32 * cell_w).round(),
+                    top + (i / per_row) as f32 * cell_h,
+                ),
+                egui::pos2(
+                    (rect.left() + (i % per_row + 1) as f32 * cell_w).round(),
+                    top + (i / per_row + 1) as f32 * cell_h,
+                ),
             );
             painter.rect_filled(r, 0.0, egui::Color32::from_rgb(c[0], c[1], c[2]));
             if resp.hover_pos().is_some_and(|p| r.contains(p)) {

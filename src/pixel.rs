@@ -1013,7 +1013,12 @@ mod timing {
         let mut rgba = Vec::with_capacity((side * side * 4) as usize);
         for y in 0..side {
             for x in 0..side {
-                rgba.extend_from_slice(&[(x % 251) as u8, (y % 241) as u8, ((x ^ y) % 239) as u8, 255]);
+                rgba.extend_from_slice(&[
+                    (x % 251) as u8,
+                    (y % 241) as u8,
+                    ((x ^ y) % 239) as u8,
+                    255,
+                ]);
             }
         }
         let tex = TextureData {
@@ -1045,5 +1050,56 @@ mod timing {
         let t = std::time::Instant::now();
         let p = palette_from(&tex, 64);
         println!("palette_from 64: {:?} ({} colours)", t.elapsed(), p.len());
+    }
+}
+
+#[cfg(test)]
+mod timing_doc {
+    /// `cargo test --lib pixel::timing_doc -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn document_cost() {
+        use crate::io::{Layer, MeshData, TextureData};
+        let side = 1024u32;
+        let rgba: Vec<u8> = (0..side * side)
+            .flat_map(|i| [(i % 251) as u8, (i / 997 % 241) as u8, 90, 255])
+            .collect();
+        let tex = TextureData {
+            width: side,
+            height: side,
+            rgba,
+        };
+        let mut mesh = MeshData {
+            layers: vec![
+                Layer::new("a", tex.clone()),
+                Layer::new("b", tex.clone()),
+                Layer::new("c", tex),
+            ],
+            ..Default::default()
+        };
+        let t = |name: &str, m: &MeshData| {
+            for (n, f) in [
+                (
+                    "color",
+                    MeshData::flattened_atlas as fn(&MeshData) -> Option<TextureData>,
+                ),
+                ("material", MeshData::flattened_material_atlas),
+                ("height", MeshData::flattened_height_atlas),
+                ("extras", MeshData::flattened_extras_atlas),
+            ] {
+                let s = std::time::Instant::now();
+                f(m);
+                println!("{name} {n}: {:?}", s.elapsed());
+            }
+        };
+        t("raw", &mesh);
+        mesh.look = Some(std::sync::Arc::new(super::Look::new(
+            super::LookSettings {
+                enabled: true,
+                ..Default::default()
+            },
+            None,
+        )));
+        t("look", &mesh);
     }
 }

@@ -25,13 +25,35 @@ thread_local! {
 
 /// Run `f`, and when timing is on, charge its time to `name` for this
 /// frame's slow-frame report.
+/// Times the rest of the enclosing scope as `name` (for code that a
+/// closure would make awkward to wrap).
+pub(super) struct Timer(&'static str, Option<Instant>);
+
+impl Timer {
+    pub(super) fn new(name: &'static str) -> Self {
+        Self(name, ENABLED.load(Ordering::Relaxed).then(Instant::now))
+    }
+}
+
+impl Drop for Timer {
+    fn drop(&mut self) {
+        if let Some(t) = self.1 {
+            record(self.0, t.elapsed());
+        }
+    }
+}
+
 pub(super) fn section<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
     if !ENABLED.load(Ordering::Relaxed) {
         return f();
     }
     let start = Instant::now();
     let r = f();
-    let took = start.elapsed();
+    record(name, start.elapsed());
+    r
+}
+
+fn record(name: &'static str, took: Duration) {
     SECTIONS.with(|s| {
         let mut s = s.borrow_mut();
         match s.iter_mut().find(|(n, _)| *n == name) {
@@ -39,7 +61,6 @@ pub(super) fn section<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
             None => s.push((name, took)),
         }
     });
-    r
 }
 
 /// The frame's sections, slowest first, as "name 12.3 ms, …"; clears them.
