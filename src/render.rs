@@ -468,6 +468,9 @@ pub struct Renderer {
     queue: wgpu::Queue,
     uv_overlay: u32,
     material: Material,
+    /// Bumped by every `set_mesh`, so caches derived from the geometry
+    /// (the 2D UV wireframe) know when to rebuild.
+    mesh_generation: u64,
 }
 
 /// Uniform buffer contents: the view-projection matrix (64 bytes), the 32-bit
@@ -1191,6 +1194,7 @@ impl Renderer {
         });
 
         Self {
+            mesh_generation: 0,
             pipeline,
             translucent_pipeline,
             background_pipeline,
@@ -1388,7 +1392,13 @@ impl Renderer {
         self.bind_group = binding;
     }
 
+    /// Changes whenever `set_mesh` uploads new geometry.
+    pub fn mesh_generation(&self) -> u64 {
+        self.mesh_generation
+    }
+
     pub fn set_mesh(&mut self, mesh: &MeshData) {
+        self.mesh_generation += 1;
         let (vertices, indices) = mesh_vertices(mesh);
         self.vertex_buffer = self
             .device

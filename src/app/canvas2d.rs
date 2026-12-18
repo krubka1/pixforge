@@ -914,27 +914,54 @@ fn draw_pixel_grid(p: &egui::Painter, img: egui::Rect, tw: u32, th: u32, zoom: f
     }
 }
 
+/// The mesh's UV edges, each flagged as an island boundary (used by one
+/// triangle) or interior. Rebuilt only when the geometry changes: building
+/// it walks every triangle, far too much to redo each frame on a big mesh.
+#[derive(Default)]
+pub(super) struct UvEdgeCache {
+    key: Option<(u64, usize, usize)>,
+    edges: Vec<(u32, u32, bool)>,
+}
+
+impl UvEdgeCache {
+    fn edges(&mut self, generation: u64, mesh: &MeshData) -> &[(u32, u32, bool)] {
+        let key = (generation, mesh.indices.len(), mesh.uvs.len());
+        if self.key != Some(key) {
+            self.edges = uv_edges(&mesh.indices);
+            self.key = Some(key);
+        }
+        &self.edges
+    }
+}
+
+fn uv_edges(indices: &[u32]) -> Vec<(u32, u32, bool)> {
+    let mut edge_count: HashMap<(u32, u32), u32> = HashMap::new();
+    for tri in indices.chunks_exact(3) {
+        for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+            let key = if a < b { (a, b) } else { (b, a) };
+            *edge_count.entry(key).or_insert(0) += 1;
+        }
+    }
+    edge_count
+        .into_iter()
+        .map(|((a, b), n)| (a, b, n == 1))
+        .collect()
+}
+
 /// Draws the mesh's UV layout (its islands/wireframe as seen in a UV editor)
 /// over the preview rect. Boundary edges get a bright thick stroke; shared
 /// interior edges stay thin and faded. `clip` keeps stray UV lines from
 /// painting over the surrounding UI when the atlas overhangs the canvas.
-pub(super) fn draw_uv_overlay(ui: &mut Ui, rect: egui::Rect, clip: egui::Rect, core: &Core) {
+pub(super) fn draw_uv_overlay(ui: &mut Ui, rect: egui::Rect, clip: egui::Rect, core: &mut Core) {
     if !core.show_uv_overlay {
         return;
     }
+    let generation = core.renderer.mesh_generation();
     let Some(mesh) = core.mesh.as_ref() else {
         return;
     };
     if mesh.uvs.is_empty() || mesh.indices.is_empty() {
         return;
-    }
-
-    let mut edge_count: HashMap<(u32, u32), u32> = HashMap::new();
-    for tri in mesh.indices.chunks_exact(3) {
-        for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
-            let key = if a < b { (a, b) } else { (b, a) };
-            *edge_count.entry(key).or_insert(0) += 1;
-        }
     }
 
     let to_pos = |u: f32, v: f32| -> egui::Pos2 {
@@ -961,16 +988,35 @@ pub(super) fn draw_uv_overlay(ui: &mut Ui, rect: egui::Rect, clip: egui::Rect, c
     let boundary_stroke = egui::Stroke::new(2.0, boundary_col);
     let interior_stroke = egui::Stroke::new(1.0, interior_col);
 
-    for ((a, b), count) in &edge_count {
-        let (u0, v0) = mesh.uvs[*a as usize];
-        let (u1, v1) = mesh.uvs[*b as usize];
+    let mesh = core.mesh.as_ref().expect("checked above");
+    for &(a, b, boundary) in core.uv_edges.edges(generation, mesh) {
+        let (u0, v0) = mesh.uvs[a as usize];
+        let (u1, v1) = mesh.uvs[b as usize];
         painter.line_segment(
             [to_pos(u0, v0), to_pos(u1, v1)],
-            if *count == 1 {
-                boundary_stroke
-            } else {
-                interior_stroke
-            },
+            if boundary { boundary_stroke } else { interior_stroke },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::uv_edges;
+
+    #[test]
+    fn shared_edges_are_interior_and_the_rest_boundary() {
+        // Two triangles sharing the 0-2 edge: a quad.
+        let mut edges = uv_edges(&[0, 1, 2, 0, 2, 3]);
+        edges.sort();
+        assert_eq!(
+            edges,
+            vec![
+                (0, 1, true),
+                (0, 2, false),
+                (0, 3, true),
+                (1, 2, true),
+                (2, 3, true),
+            ]
         );
     }
 }

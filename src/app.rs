@@ -288,6 +288,8 @@ struct Core {
     stroke_2d: Option<StrokeState>,
     /// 2D texture-preview camera (pan + zoom), image-editor style.
     canvas2d: Canvas2D,
+    /// UV wireframe edges for the 2D view, rebuilt when the mesh changes.
+    uv_edges: canvas2d::UvEdgeCache,
     /// Camera view to restore on the first frame (from a previous session).
     restore_view: Option<(glam::Vec3, glam::Vec3, f32, bool)>,
     /// Fixed-region UI layout (workspace mode, sidebar page, shelf), persisted.
@@ -2068,6 +2070,7 @@ impl PixForgeApp {
             rename_grab_focus: false,
             stroke_2d: None,
             canvas2d: Canvas2D::default(),
+            uv_edges: Default::default(),
             restore_view: None,
             layout: LayoutMemory::default(),
             prefs_open: false,
