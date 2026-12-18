@@ -841,6 +841,14 @@ pub(super) fn texture_ui(ui: &mut Ui, core: &mut Core) {
                             }
                         },
                     }
+                    // Shift mid-stroke paints a straight line from the
+                    // stroke's start: show where it will go.
+                    if let Some(st) = core.stroke_2d.as_ref().filter(|_| ui.input(|i| i.modifiers.shift)) {
+                        let start = img_rect.min
+                            + egui::vec2(st.start.x * img_rect.width(), st.start.y * img_rect.height());
+                        p.line_segment([start, p_pos], egui::Stroke::new(1.0, stroke));
+                        p.circle_stroke(start, 3.0, egui::Stroke::new(1.0, stroke));
+                    }
                     p.circle_stroke(p_pos, 2.0, egui::Stroke::new(1.0, dot));
                     ui.ctx().request_repaint();
                 }
