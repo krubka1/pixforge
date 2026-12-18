@@ -8,28 +8,34 @@ PBR preview, then export a glTF 2.0 model with a full set of packed maps.
 Built with Rust, [egui](https://github.com/emilk/egui) and
 [wgpu](https://github.com/gfx-rs/wgpu). Native desktop, GPU-accelerated.
 
-![Different color brushes](screenshots/Different_color_brushes.png)
+![A mug with a sticker and the pixel look in PixForge](screenshots/pixel-look.png)
 
 ---
 
 ## Screenshots
 
-### Metal vs non-metal
+### Pixel look
 
-The **Metallic** slider swaps a dielectric response for a tinted metal one. The
-material map is painted, not assigned, so metalness and roughness follow your
-strokes across the surface.
+Above: a mug with a sticker (decal) on it and the **Look** tab's pixel look
+turned on: 4-texel pixels, a 16-colour palette built from the texture itself
+(**From texture**) and Bayer 4×4 dithering. The layers underneath are
+untouched; turn the look off and the full-resolution paint is back.
 
-![Metal vs non-metal](screenshots/Metal%20vs%20non-metal%20showcase.png)
+### Baked shading
 
-### Height, bump and relief
+The same mug with **Bake lighting** on and colours reduced to 4 bits per
+channel. Light and shadow come from the mesh's shape and are painted into
+the texture in cel bands with a purple shadow tint, so they hold up from any
+angle, in any engine.
 
-**Height** raises the surface and **Bump strength** sharpens the normal
-perturbation; both are applied as a Mikkelsen surface-gradient bump plus a
-least-squares parallax offset, so the relief tracks the lighting in the 3D view
-as well as the exported normal map.
+![Baked shading](screenshots/baked-shading.png)
 
-![Height parameter showcase](screenshots/Height_param_showcase.png)
+### Split view
+
+**Split** shows the 3D model and its texture side by side, with the UV
+layout drawn over the atlas. Paint in either view.
+
+![Split view](screenshots/split-view.png)
 
 ---
 
