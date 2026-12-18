@@ -507,7 +507,7 @@ pub fn parse_message(kind: u8, payload: &[u8]) -> io::Result<Option<Incoming>> {
             let object = c.name()?;
             let nv = c.u32()? as usize;
             let ni = c.u32()? as usize;
-            if nv == 0 || nv > MAX_VERTICES || ni == 0 || ni % 3 != 0 {
+            if nv == 0 || nv > MAX_VERTICES || ni == 0 || !ni.is_multiple_of(3) {
                 return Err(invalid("bad vertex or index count"));
             }
             // Exact size check before any allocation sized by the counts.

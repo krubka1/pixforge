@@ -104,7 +104,7 @@ impl Fmt {
             .then_some(if self.percent { v / 100.0 } else { v })
     }
 
-    fn to_norm(&self, v: f64, lo: f64, hi: f64) -> f64 {
+    fn normalize(self, v: f64, lo: f64, hi: f64) -> f64 {
         if hi <= lo {
             return 0.0;
         }
@@ -116,7 +116,7 @@ impl Fmt {
         n.clamp(0.0, 1.0)
     }
 
-    fn from_norm(&self, n: f64, lo: f64, hi: f64) -> f64 {
+    fn denormalize(self, n: f64, lo: f64, hi: f64) -> f64 {
         let n = n.clamp(0.0, 1.0);
         if self.log && lo > 0.0 {
             lo * (hi / lo).powf(n)
@@ -226,7 +226,7 @@ pub fn field_sized<N: egui::emath::Numeric>(
 
     // ---- drag to change (relative, like Blender; Shift = 10× finer)
     if resp.drag_started() {
-        let n = fmt.to_norm(value.to_f64(), lo, hi);
+        let n = fmt.normalize(value.to_f64(), lo, hi);
         ui.data_mut(|d| d.insert_temp(drag_id, n));
     }
     if resp.dragged() {
@@ -238,10 +238,10 @@ pub fn field_sized<N: egui::emath::Numeric>(
         let dx = resp.drag_delta().x as f64;
         let mut n: f64 = ui
             .data(|d| d.get_temp(drag_id))
-            .unwrap_or_else(|| fmt.to_norm(value.to_f64(), lo, hi));
+            .unwrap_or_else(|| fmt.normalize(value.to_f64(), lo, hi));
         n = (n + dx / rect.width().max(1.0) as f64 * fine).clamp(0.0, 1.0);
         ui.data_mut(|d| d.insert_temp(drag_id, n));
-        if set(value, fmt.from_norm(n, lo, hi)) {
+        if set(value, fmt.denormalize(n, lo, hi)) {
             resp.mark_changed();
         }
     }
@@ -256,7 +256,7 @@ pub fn field_sized<N: egui::emath::Numeric>(
         let hot = enabled && (resp.hovered() || resp.dragged());
         let p = ui.painter_at(rect);
         p.rect_filled(rect, RADIUS, if hot { pal.field_hover } else { pal.field });
-        let n = fmt.to_norm(value.to_f64(), lo, hi) as f32;
+        let n = fmt.normalize(value.to_f64(), lo, hi) as f32;
         if n > 0.0 {
             // The amount: a faint wash plus a 2px line on the bottom edge,
             // brighter while the value is being set.
@@ -1142,12 +1142,12 @@ mod tests {
     #[test]
     fn field_norm_round_trips() {
         let lin = Fmt::num(2);
-        assert!((lin.from_norm(lin.to_norm(0.3, 0.0, 1.0), 0.0, 1.0) - 0.3).abs() < 1e-9);
+        assert!((lin.denormalize(lin.normalize(0.3, 0.0, 1.0), 0.0, 1.0) - 0.3).abs() < 1e-9);
         let log = Fmt::px().log();
-        let n = log.to_norm(30.0, 1.0, 300.0);
+        let n = log.normalize(30.0, 1.0, 300.0);
         assert!(n > 0.5, "log mapping gives small values more travel");
-        assert!((log.from_norm(n, 1.0, 300.0) - 30.0).abs() < 1e-6);
-        assert_eq!(lin.to_norm(5.0, 0.0, 1.0), 1.0);
-        assert_eq!(lin.to_norm(-1.0, 0.0, 1.0), 0.0);
+        assert!((log.denormalize(n, 1.0, 300.0) - 30.0).abs() < 1e-6);
+        assert_eq!(lin.normalize(5.0, 0.0, 1.0), 1.0);
+        assert_eq!(lin.normalize(-1.0, 0.0, 1.0), 0.0);
     }
 }

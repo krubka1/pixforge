@@ -91,6 +91,16 @@ pub struct PixForgeApp {
     core: Core,
 }
 
+/// Built at, triangle, anchor position, the unwrap, and its phase field:
+/// see `Core::hover_unwrap`.
+type HoverUnwrap = (
+    std::time::Instant,
+    u32,
+    glam::Vec3,
+    crate::paint::SurfaceUnwrap,
+    std::sync::Arc<Vec<f32>>,
+);
+
 struct Core {
     device: wgpu::Device,
     egui_renderer: Arc<egui::epaint::mutex::RwLock<egui_wgpu::Renderer>>,
@@ -163,13 +173,7 @@ struct Core {
     /// cursor overlay previews the along-surface phase field without paying
     /// for a full unfold every frame. The stored anchor position/triangle
     /// stamp the field it was built for.
-    hover_unwrap: Option<(
-        std::time::Instant,
-        u32,
-        glam::Vec3,
-        crate::paint::SurfaceUnwrap,
-        std::sync::Arc<Vec<f32>>,
-    )>,
+    hover_unwrap: Option<HoverUnwrap>,
     /// Cached egui texture of the 2D-canvas cursor / 3D viewport cursor /
     /// T-bar brush icon: the exact stamp the current brush paints (frame
     /// shape + tiled sprite + rotation + flips, tinted, no checkerboard), so

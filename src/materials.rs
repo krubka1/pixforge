@@ -41,6 +41,7 @@ pub struct Material {
     tile: f32,
 }
 
+#[allow(clippy::too_many_arguments)] // one row of the library table
 const fn m(
     name: &'static str,
     category: &'static str,

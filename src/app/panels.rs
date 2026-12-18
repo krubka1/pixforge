@@ -927,6 +927,8 @@ fn material_ui(ui: &mut Ui, core: &mut Core) {
 
     ui.add_enabled_ui(!locked, |ui| {
         panel(ui, "mat_surface", "Surface", true, |ui| {
+            // Name, then roughness, metallic, clearcoat and opacity.
+            #[allow(clippy::type_complexity)]
             let presets: [(&str, (f32, f32, f32, f32)); 4] = [
                 ("Clay", (0.85, 0.0, 0.0, 1.0)),
                 ("Glossy", (0.18, 0.0, 0.0, 1.0)),

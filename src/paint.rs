@@ -543,8 +543,11 @@ pub struct StampAccel {
     /// Which texels of a `w`×`h` texture have their centre inside a UV
     /// triangle (1) or lie in the gaps between islands (0), built on first
     /// use in a stroke. Seam padding only ever writes into the gaps.
-    uv_cover: RefCell<Option<(u32, u32, std::sync::Arc<Vec<u8>>)>>,
+    uv_cover: RefCell<Option<UvCover>>,
 }
+
+/// A UV coverage map and the texture size it was built for.
+type UvCover = (u32, u32, std::sync::Arc<Vec<u8>>);
 
 /// A bounding-volume hierarchy over the mesh's triangles. Built once per
 /// stroke (geometry is immutable while painting) so each dab only visits the

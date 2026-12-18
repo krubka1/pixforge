@@ -4,6 +4,11 @@
 //! library is never reported as dead code, so keeping the surface narrow keeps
 //! that warning useful.
 
+// `as_chunks` is the newer spelling of `chunks_exact(N)`; the ~90 pixel
+// loops written the old way are correct, and clippy's own rewrite of them
+// doesn't compile everywhere.
+#![allow(clippy::chunks_exact_to_as_chunks)]
+
 mod app;
 mod bake;
 mod brush;
