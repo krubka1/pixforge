@@ -31,6 +31,8 @@
 
 ### Improved
 
+- A new logo and app icon, chosen by community vote. The window now shows
+  the icon on Linux and macOS too.
 - A new interface: Paint 3D, Paint 2D and Split workspaces, a tool header,
   property tabs, layer thumbnails, and a Preferences window with a
   remappable keymap.
