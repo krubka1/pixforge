@@ -113,8 +113,8 @@ as well as the exported normal map.
   traced, in the background), then apply a smart material: a stack of layers
   whose coverage comes from those maps — edge wear on convex edges, grime in
   occluded crevices, moss on up-facing surfaces — broken up by seamless
-  world-space noise. Six presets ship; edit them in the **Smart Materials**
-  panel and save your own as JSON. Applied layers are ordinary layers, so you
+  world-space noise. Six presets ship; edit them in the **Maps** tab's
+  **Smart Material** panel and save your own as JSON. Applied layers are ordinary layers, so you
   can paint over, erase or reorder them.
 - **Fill bucket** with a colour-distance tolerance, UV-seam aware and
   island-bounded.
@@ -134,10 +134,15 @@ as well as the exported normal map.
   named for the target: glTF/Godot (ORM), Unreal Engine (ORM, DirectX normal),
   Unity URP (MetallicSmoothness + Occlusion), Unity HDRP (MaskMap), or one
   greyscale file per channel.
-- **Docking UI** with persistent layout, per-panel memory and fully remappable
-  keyboard shortcuts.
-- **257 unit tests** covering brush math, paint geometry, blending, project
-  I/O, the bakers and the renderer's hostile-input validation.
+- **Paint 3D, Paint 2D and Split workspaces.** The 2D texture editor pans with
+  Space or the middle mouse, zooms in power-of-two steps, shows a pixel grid
+  from 800% and the texel and colour under the cursor, and can keep strokes
+  inside the UV island they start on (**Clip to island**).
+- **Crash recovery.** Unsaved work is autosaved in the background and offered
+  back after a crash.
+- **Remembered layout** and fully remappable keyboard shortcuts.
+- **289 tests** covering brush math, paint geometry, blending, the pixel look,
+  project I/O, the bakers and the renderer's hostile-input validation.
 
 ---
 
@@ -222,28 +227,39 @@ from somewhere other than `./brushes` at runtime.
 1. **File → Open Model…** and pick a `.gltf` or `.glb`. Distinct base-colour
    images are packed into a power-of-two atlas (up to 8192); skinned meshes are
    loaded in bind pose.
-2. Pick a layer in the **Layers** panel. The **Material** panel above it sets
-   that layer's surface response — start with **Clay** for a neutral preview.
-3. Choose a brush in the **Brushes** panel and paint in the **3D Viewport**
-   (left mouse) or the **Texture Editor** (left mouse). Both use the same brush
-   engine.
-4. **File → Save Project…** for a `.pixforge` file, or **Export GLB…** /
-   **Export Albedo Atlas…** to ship.
+2. Pick a layer in the **Layers** list (top right). The **Layer** tab below it
+   sets that layer's surface (**Surface → Preset**: start with **Clay** for a
+   neutral preview).
+3. Choose a brush from the brush picker in the tool header and paint in
+   **Paint 3D**, **Paint 2D** (the UV texture) or **Split** (both side by side).
+   Both views use the same brush engine.
+4. For pixel art, open the **Look** tab and turn on **Pixel Look**.
+5. **File → Save Project** for a `.pixforge` file, or **Export GLB** (top right)
+   / **File → Export** to ship.
+
+The properties area has five tabs: **Brush** (brush settings, colour or
+material to paint), **Color** (colour picker and palettes), **Layer** (blend,
+opacity, mask, surface, emission, relief, decal), **Maps** (mesh bake and smart
+materials) and **Look** (pixel look and baked shading).
 
 ### Navigation
 
 | Input | Action |
 | --- | --- |
-| Left mouse | Paint / use the active tool |
-| Right mouse | Brush popup (pick brush, colour, settings) |
-| Middle mouse | Orbit |
-| `Shift` + middle mouse | Pan |
-| Wheel | Zoom |
-| `Shift` + wheel | Brush size |
+| Input | 3D view | 2D view |
+| --- | --- | --- |
+| Left mouse | Paint / use the active tool | Paint / use the active tool |
+| `Shift` + left mouse | Straight line from the last point | Straight line from the last point |
+| Right mouse | Brush popup (brush, colour, settings) | Brush popup |
+| Middle mouse | Orbit | Pan |
+| `Space` + left mouse | | Pan |
+| `Shift` + middle mouse | Pan | |
+| Wheel | Zoom | Zoom (`+` / `−` in power-of-two steps) |
+| `Shift` + wheel | Brush size | Brush size |
 
-A vertical tool strip sits on the 3D viewport's left edge (`T`), an overlay bar
-sits top-right (UV checker, UV grid, split lock), and a navigation gizmo gives
-you six axis views plus home.
+The status bar always lists the inputs for the current tool and view. The tool
+bar sits on the left edge (`T`); **Overlays** and **Lighting** are in the tool
+header's top right; a navigation gizmo gives six axis views plus home.
 
 ## Tools
 
@@ -257,7 +273,7 @@ you six axis views plus home.
 
 ## Keyboard shortcuts
 
-All bindings are remappable in **Preferences → Shortcuts** (click a binding,
+All bindings are remappable in **Edit → Preferences → Keymap** (click a binding,
 press a key, `Esc` to cancel). `Cmd` substitutes for `Ctrl` on macOS.
 
 | Action | Default |
@@ -270,7 +286,7 @@ press a key, `Esc` to cancel). `Cmd` substitutes for `Ctrl` on macOS.
 | Brush size + / − | `]` / `[` |
 | Brush opacity + / − | `Shift+}` / `Shift+{` |
 | Toggle 3D tools bar / 2D tools bar | `T` / `T` |
-| Toggle UV overlay bar (3D) | *unbound* |
+| Toggle UV checker (3D) | *unbound* |
 | Fit camera (3D) / Fit canvas (2D) | `F` / `F` |
 | Undo / Redo | `Ctrl+Z` / `Ctrl+Shift+Z` (also `Ctrl+Y`) |
 
@@ -279,18 +295,19 @@ count and a 256 MiB byte budget — the most recent step is always kept.
 
 ## Panels
 
-| Panel | Contents |
+| Where | Contents |
 | --- | --- |
-| **3D Viewport** | Forward-rendered mesh preview, tool strip, overlay bar, nav gizmo |
-| **Texture Editor** | 2D UV canvas with wireframe, zoom/pan, brush picker strip |
-| **Layers** | Stack, blend mode, opacity, lock, visibility, reorder, rename, flip, fill layers; a mask chip on each row targets that layer's mask |
-| **Layer → Decal** | Size, rotation, depth, edge fade, mirror, replace image, apply (decal layers only) |
-| **Layer → Mask** | Add white/black mask, paint on Layer or Mask, bypass, invert, apply, delete; **Smart Mask** generator from the bake |
-| **Material** | Per-layer roughness, metallic, emissive, AO, height, bump, clearcoat, IOR + presets (Clay, Glossy, Brushed metal, Cold metal) |
-| **Lighting** | Sun (elevation, azimuth, intensity, colour) and skybox (colour, intensity, rotation, exposure, relief, interior fill) |
-| **Brushes** | Built-ins and folder packs, category filter, thumbnails, live settings |
-| **Palette** | Multiple palettes, GIMP `.gpl`, JASC `.pal`, plain text |
-| **Preferences** | Theme, viewport overlays, shortcut rebinding |
+| **Top bar** | Menus, Paint 3D / Paint 2D / Split, document name, live-link status, **Export GLB** |
+| **Tool header** | Active tool, brush picker (built-ins and folder packs, search, rescan), colour, radius, strength, hardness; **Overlays** and **Lighting** popovers |
+| **Tool bar** | Brush, Eraser, Fill, Pipette, Rect, the sticker panel, undo and redo |
+| **Layers** | Stack with thumbnails, visibility, lock, rename, reorder, duplicate, fill layers; a mask chip on each row targets that layer's mask |
+| **Brush tab** | Spacing, build-up, stay on surface, symmetry; paint a colour or a material; texture brushes |
+| **Color tab** | Colour picker, primary and secondary colours, palettes (GIMP `.gpl`, JASC `.pal`, plain text) |
+| **Layer tab** | Blend and opacity, **Mask** (incl. **Smart Mask**), **Surface** (roughness, metallic, AO + presets), **Emission**, **Relief & Coat**, **Decal** (decal layers), **Layer Tools** |
+| **Maps tab** | **Mesh Maps** bake (AO, curvature, thickness, normal, position) and **Smart Material** presets |
+| **Look tab** | **Pixel Look**, **Colors** (palette, bit depth, dither) and **Shading** (baked lighting) |
+| **Lighting** | Sun (elevation, azimuth, intensity, colour) and sky (colour or HDRI, intensity, rotation, exposure) |
+| **Preferences** | Interface theme, viewport display and overlays, keymap |
 
 ## File formats
 
@@ -363,7 +380,7 @@ is non-finite or out of range.
 
 ## Brushes
 
-The **Brushes** panel loads a folder at runtime (throttled to a 1.5 s rescan).
+The brush picker in the tool header loads a folder at runtime (throttled to a 1.5 s rescan).
 Each subfolder becomes a category, and every `.gbr` or image mask inside is
 offered as a texture stamp. Drop files in — or point `PIXFORGE_BRUSHES`
 somewhere else — to extend the library. See [`brushes/README.md`](brushes/README.md)
@@ -385,7 +402,7 @@ cp my_textures/*.png brushes/MyPack/       # transparent = dab
 pixforge                                    # rescan picks them up
 ```
 
-Press **Rescan** in the Brushes panel to skip the throttle.
+Use **… → Rescan Brush Folder** in the brush picker to skip the throttle.
 
 ---
 
@@ -394,15 +411,27 @@ Press **Rescan** in the Brushes panel to skip the throttle.
 ```
 src/
   main.rs       app bootstrap + --gen-brush-packs
-  app.rs        UI, docking, tools, input, edit history
+  app.rs        core state, tools, input, edit history, preferences
+  app/          UI: shell (bars, tabs), panels, 2D canvas, decals, live link,
+                look tab, UV fixes, thumbnails, perf timing
+  ui_kit.rs     the widget kit every panel is built from
   render.rs     wgpu pipelines, passes, bind groups, uploads
   shader.wgsl   PBR, bump/parallax, IBL, tonemap, brush cursor
   paint.rs      raycasting, BVH, stamping, geodesic unfold, 2D stamp/fill
   brushes.rs    brush library, .gbr parser, procedural generators
-  io.rs         atlases, blending, mesh load, glTF import/export, HDR
-  project.rs    .pixforge binary format
-  palette.rs    palette load/save
   brush/        geometry-free brush core: footprint, falloff, raster
+  io.rs         atlases, blending, mesh load, glTF import/export, HDR
+  pixel.rs      the pixel look: pixelate, shade, palette/bit depth, dither
+  bake.rs       mesh map baker (AO, curvature, thickness, normal, position)
+  smart.rs      smart masks and smart materials
+  materials.rs  paintable material library
+  decal.rs      decal projection
+  uv.rs         UV overlap check and smart unwrap
+  export.rs     texture-set export presets
+  livelink.rs   Blender live-link protocol and connection threads
+  project.rs    .pixforge binary format
+  recovery.rs   crash-recovery autosave
+  palette.rs    palette load/save
 ```
 
 A few notes on the internals, since they're the interesting part:
@@ -438,12 +467,14 @@ A few notes on the internals, since they're the interesting part:
 ```sh
 cargo test
 python3 blender/test_livelink.py   # the Blender add-on (needs numpy)
+blender -b --factory-startup --python blender/test_in_blender.py   # add-on inside a real Blender
 ```
 
-256 tests (251 run, 5 ignored): brush math, footprint/falloff/raster, paint
+289 tests (282 run, 7 ignored benchmarks and slow checks): brush math, footprint/falloff/raster, paint
 geometry and visibility, blending and atlas compositing, the `.pixforge`
 reader's bounds checking against hostile input, palette handling, layer masks, texture-set
-export packing, smart masks, UV overlap detection, smart unwrap and paint
+export packing, the pixel look (regions match the full atlas texel for
+texel), smart masks, UV overlap detection, smart unwrap and paint
 re-baking, decal projection (orientation, occlusion), the Blender live-link protocol (including a
 contract test that runs the add-on's own encoder and decoder), and renderer state — including offscreen GPU
 tests.

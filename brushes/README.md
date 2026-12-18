@@ -1,6 +1,6 @@
 # Shipped brushes
 
-These folders are loaded at runtime by the Brushes panel (`sw_scan` in
+These folders are loaded at runtime by the brush picker (the folder library in
 `src/brushes.rs`): each subfolder becomes a category and every `.gbr`/`.png`
 inside is offered as a texture stamp. Drop your own files in here (or point the
 `PIXFORGE_BRUSHES` env var elsewhere) to extend the library.

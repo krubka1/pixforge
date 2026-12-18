@@ -354,6 +354,6 @@ To sign by hand, `cargo wix sign` (needs `signtool` from the Windows SDK), or
 6. Install the MSI on a clean Windows VM.
 7. Launch it **from the Start Menu shortcut**, not by double-clicking the exe.
    This is the case that exposes path bugs: the CWD will be `System32`.
-8. Check the brush categories load (Texture Editor → Brush Library).
+8. Check the brush categories load (the brush picker in the tool header).
 9. Check the UI layout and custom palettes survive a restart, then a reinstall.
 10. Confirm the icon shows in Explorer, the taskbar and Add/Remove Programs.
