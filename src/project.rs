@@ -27,6 +27,8 @@
 //! a flip byte, depth and fade (f32). Version 9 appends a material block:
 //! a `has_pattern` byte, and when set the material name (len u32 + UTF-8),
 //! its scale (f32) and the relief map (len u32 + PNG, the layer's size).
+//! Version 10 appends, after the last layer, the document's pixel look: a
+//! `has_look` byte and, when set, its settings (len u32 + MessagePack).
 //! Older files load fine and default the missing pieces (`Normal` blend,
 //! default material, flat height, default bump strength, unlocked, no coat,
 //! neutral 1.5 IOR, white emission).
@@ -40,7 +42,7 @@ use std::io::{self, Read, Write};
 use crate::io::{BlendMode, Layer, MeshData, TextureData};
 
 const MAGIC: &[u8; 9] = b"PIXFORGE\0";
-const VERSION: u32 = 9;
+const VERSION: u32 = 10;
 
 struct Writer {
     buf: Vec<u8>,
@@ -305,6 +307,17 @@ pub fn save_project(path: &str, mesh: &MeshData) -> io::Result<()> {
             }
             None => w.bytes(&[0]),
         }
+    }
+
+    match mesh.look.as_ref() {
+        Some(look) => {
+            let blob = rmp_serde::to_vec_named(&look.settings)
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            w.bytes(&[1]);
+            w.u32(len_u32(blob.len())?);
+            w.bytes(&blob);
+        }
+        None => w.bytes(&[0]),
     }
 
     // Write beside the target and rename over it, so a crash or full disk
@@ -599,8 +612,20 @@ pub fn load_project_bytes(data: &[u8]) -> io::Result<MeshData> {
         }
     }
 
+    // An unreadable look loses only the look, never the document.
+    let look = if version >= 10 && r.remaining() > 0 && r.bytes(1)?[0] != 0 {
+        let len = r.u32()? as usize;
+        let blob = r.bytes(len)?;
+        rmp_serde::from_slice::<crate::pixel::LookSettings>(&blob)
+            .ok()
+            .map(|s| std::sync::Arc::new(crate::pixel::Look::new(s, None)))
+    } else {
+        None
+    };
+
     let active_layer = active_layer.min(layers.len().saturating_sub(1));
     Ok(MeshData {
+        look,
         positions,
         normals,
         uvs,
@@ -748,6 +773,67 @@ mod tests {
         assert_eq!(loaded.layers[1].pattern.as_ref().unwrap().material, "Rust");
         assert!(loaded.layers[1].decal.is_some());
         assert!(loaded.layers[1].mask.is_some());
+    }
+
+    #[test]
+    fn round_trips_the_pixel_look() {
+        let mut mesh = sample_mesh();
+        let settings = crate::pixel::LookSettings {
+            enabled: true,
+            pixel_size: 3,
+            colors: crate::pixel::Colors::BitDepth,
+            bits: 2,
+            dither: crate::pixel::Dither::Noise,
+            shading: crate::pixel::Shading {
+                enabled: true,
+                bands: 4,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        mesh.look = Some(std::sync::Arc::new(crate::pixel::Look::new(
+            settings.clone(),
+            None,
+        )));
+        let path =
+            std::env::temp_dir().join(format!("pixforge_look_{}.pixforge", std::process::id()));
+        let ps = path.to_string_lossy().to_string();
+        save_project(&ps, &mesh).expect("save");
+        let loaded = load_project(&ps).expect("load");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(loaded.look.expect("look loads").settings, settings);
+
+        // A project without a look stays without one.
+        mesh.look = None;
+        save_project(&ps, &mesh).expect("save");
+        let loaded = load_project(&ps).expect("load");
+        let _ = std::fs::remove_file(&path);
+        assert!(loaded.look.is_none());
+    }
+
+    #[test]
+    fn a_broken_look_block_loses_only_the_look() {
+        let mesh = sample_mesh();
+        let path =
+            std::env::temp_dir().join(format!("pixforge_badlook_{}.pixforge", std::process::id()));
+        let ps = path.to_string_lossy().to_string();
+        save_project(&ps, &mesh).expect("save");
+        let saved = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        // Replace the trailing "no look" byte with a look of garbage.
+        let mut bytes = saved.clone();
+        assert_eq!(bytes.pop(), Some(0));
+        bytes.push(1);
+        bytes.extend_from_slice(&4u32.to_le_bytes());
+        bytes.extend_from_slice(&[0xc1, 0xc1, 0xc1, 0xc1]);
+        let loaded = load_project_bytes(&bytes).expect("document still loads");
+        assert!(loaded.look.is_none());
+        assert_eq!(loaded.layers.len(), mesh.layers.len());
+        // And a version-9 file (no look block at all) loads as before.
+        let mut v9 = saved;
+        v9.pop();
+        v9[MAGIC.len()..MAGIC.len() + 4].copy_from_slice(&9u32.to_le_bytes());
+        assert!(load_project_bytes(&v9).expect("v9 loads").look.is_none());
     }
 
     #[test]

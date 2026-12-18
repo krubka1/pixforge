@@ -8,6 +8,7 @@ mod canvas2d;
 use canvas2d::Canvas2D;
 mod decals;
 mod live;
+mod look;
 mod panels;
 mod perf;
 mod shell;
@@ -62,6 +63,7 @@ enum SideTab {
     Tool,
     Color,
     Bake,
+    Look,
 }
 
 /// The fixed-region layout: workspace mode, sidebar page and the shelf. Every
@@ -294,6 +296,7 @@ struct Core {
     stroke_2d: Option<StrokeState>,
     /// 2D texture-preview camera (pan + zoom), image-editor style.
     canvas2d: Canvas2D,
+    look_ui: look::LookUi,
     /// UV wireframe edges for the 2D view, rebuilt when the mesh changes.
     uv_edges: canvas2d::UvEdgeCache,
     /// Camera view to restore on the first frame (from a previous session).
@@ -2104,6 +2107,7 @@ impl PixForgeApp {
             rename_grab_focus: false,
             stroke_2d: None,
             canvas2d: Canvas2D::default(),
+            look_ui: Default::default(),
             uv_edges: Default::default(),
             restore_view: None,
             layout: LayoutMemory::default(),
@@ -2694,6 +2698,7 @@ impl PixForgeApp {
         perf::section("uv check", || uvfix::tick(&mut self.core));
         uvfix::dialog(ui.ctx(), &mut self.core);
         perf::section("decals", || decals::tick(ui.ctx(), &mut self.core));
+        perf::section("look", || look::tick(&mut self.core));
         if perf::section("bake poll", || poll_bake(&mut self.core)) {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(100));

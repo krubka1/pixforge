@@ -23,6 +23,23 @@ pub(crate) fn png_bytes(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
 /// Re-packs the material map into glTF's ORM layout: R = ambient occlusion,
 /// G = roughness, B = metallic (the app's material atlas stores
 /// R = roughness, G = metallic, B = emissive/3, A = ao).
+/// The `w`×`h` rect of `tex` at `(x, y)`.
+fn crop(tex: &TextureData, x: u32, y: u32, w: u32, h: u32) -> TextureData {
+    if x == 0 && y == 0 && w == tex.width && h == tex.height {
+        return tex.clone();
+    }
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for row in y..y + h {
+        let i = ((row * tex.width + x) * 4) as usize;
+        rgba.extend_from_slice(&tex.rgba[i..i + (w * 4) as usize]);
+    }
+    TextureData {
+        width: w,
+        height: h,
+        rgba,
+    }
+}
+
 pub(crate) fn orm_from_material(tex: &TextureData) -> Vec<u8> {
     let (w, h) = (tex.width, tex.height);
     let mut out = vec![0u8; (w * h * 4) as usize];
@@ -1034,6 +1051,9 @@ pub struct MeshData {
     /// paint/erase/fill so a frame only recomposites and re-uploads the region
     /// the brush actually touched instead of the whole atlas.
     pub dirty: Option<(u32, u32, u32, u32)>,
+    /// The pixel look every flattened map goes through (`None` or disabled:
+    /// the plain composite). Saved with the project.
+    pub look: Option<std::sync::Arc<crate::pixel::Look>>,
 }
 
 impl MeshData {
@@ -1054,13 +1074,104 @@ impl MeshData {
             .map(|l| &mut l.texture)
     }
 
+    /// The look, when it is on.
+    fn active_look(&self) -> Option<&crate::pixel::Look> {
+        self.look.as_deref().filter(|l| l.enabled())
+    }
+
+    /// The colour composite with the pixel look applied: what every view,
+    /// export and the live link show. `flattened_atlas_raw` is the plain
+    /// composite of the layers.
+    pub fn flattened_atlas(&self) -> Option<TextureData> {
+        let mut tex = self.flattened_atlas_raw()?;
+        if let Some(look) = self.active_look() {
+            let (w, h) = (tex.width, tex.height);
+            look.apply_color(&mut tex, 0, 0, w, h);
+        }
+        Some(tex)
+    }
+
+    pub fn flattened_material_atlas(&self) -> Option<TextureData> {
+        self.material_look(self.flattened_material_atlas_raw())
+    }
+
+    pub fn flattened_height_atlas(&self) -> Option<TextureData> {
+        self.material_look(self.flattened_height_atlas_raw())
+    }
+
+    pub fn flattened_extras_atlas(&self) -> Option<TextureData> {
+        self.material_look(self.flattened_extras_atlas_raw())
+    }
+
+    fn material_look(&self, tex: Option<TextureData>) -> Option<TextureData> {
+        let mut tex = tex?;
+        if let Some(look) = self.active_look() {
+            look.apply_material(&mut tex);
+        }
+        Some(tex)
+    }
+
+    /// The region clamped the way the raw region composites clamp it, then
+    /// grown to whole look blocks: `(x0, y0, w, h)` of the clamped request and
+    /// the aligned rect around it. `None` when the request is empty.
+    fn look_region(&self, x0: u32, y0: u32, w: u32, h: u32) -> Option<([u32; 4], [u32; 4])> {
+        let first = self.layers.first()?;
+        let (tw, th) = (first.texture.width, first.texture.height);
+        if w == 0 || h == 0 || tw == 0 || th == 0 {
+            return None;
+        }
+        let (x0, y0) = (x0.min(tw - 1), y0.min(th - 1));
+        let (w, h) = (w.min(tw - x0), h.min(th - y0));
+        let b = self.active_look().map_or(1, |l| l.block());
+        let (ax0, ay0) = (x0 / b * b, y0 / b * b);
+        let ax1 = (x0 + w).div_ceil(b).saturating_mul(b).min(tw);
+        let ay1 = (y0 + h).div_ceil(b).saturating_mul(b).min(th);
+        Some(([x0, y0, w, h], [ax0, ay0, ax1 - ax0, ay1 - ay0]))
+    }
+
+    /// `flattened_atlas` for the `w`×`h` region at `(x0, y0)` (clamped to
+    /// the atlas): the region is composited out to whole look blocks so it
+    /// matches the full atlas texel for texel.
+    pub fn flattened_atlas_region(&self, x0: u32, y0: u32, w: u32, h: u32) -> Option<TextureData> {
+        let Some(look) = self.active_look() else {
+            return self.flattened_atlas_region_raw(x0, y0, w, h);
+        };
+        let Some(([x0, y0, w, h], [ax, ay, aw, ah])) = self.look_region(x0, y0, w, h) else {
+            return self.flattened_atlas_region_raw(x0, y0, w, h);
+        };
+        let mut tex = self.flattened_atlas_region_raw(ax, ay, aw, ah)?;
+        let first = &self.layers[0].texture;
+        look.apply_color(&mut tex, ax, ay, first.width, first.height);
+        Some(crop(&tex, x0 - ax, y0 - ay, w, h))
+    }
+
+    /// `flattened_maps_region_raw` with the look's material pixelation.
+    pub fn flattened_maps_region(
+        &self,
+        x0: u32,
+        y0: u32,
+        w: u32,
+        h: u32,
+    ) -> Option<[TextureData; 3]> {
+        let look = self.active_look().filter(|l| l.touches_materials());
+        let region = look.and_then(|_| self.look_region(x0, y0, w, h));
+        let (Some(look), Some(([x0, y0, w, h], [ax, ay, aw, ah]))) = (look, region) else {
+            return self.flattened_maps_region_raw(x0, y0, w, h);
+        };
+        let maps = self.flattened_maps_region_raw(ax, ay, aw, ah)?;
+        Some(maps.map(|mut m| {
+            look.apply_material(&mut m);
+            crop(&m, x0 - ax, y0 - ay, w, h)
+        }))
+    }
+
     /// Composites the visible layers (bottom to top, source-over, each scaled
     /// by its opacity) into a single atlas for rendering / export / preview.
     ///
     /// Returns `None` only when the mesh has no layers at all (rendered as the
     /// untextured white fallback). A mesh with layers always yields a composite
     /// — even a fully transparent one, which renders as a see-through hole.
-    pub fn flattened_atlas(&self) -> Option<TextureData> {
+    pub fn flattened_atlas_raw(&self) -> Option<TextureData> {
         let visible: Vec<&Layer> = self
             .layers
             .iter()
@@ -1116,7 +1227,7 @@ impl MeshData {
     /// below them. The default material seeds the whole sheet, so surfaces the
     /// stack never covers read as the default. Albado blend modes do not touch
     /// the material map — these are physical properties, not colors.
-    pub fn flattened_material_atlas(&self) -> Option<TextureData> {
+    fn flattened_material_atlas_raw(&self) -> Option<TextureData> {
         let first = self.layers.iter().find(|l| l.visible && l.opacity > 0.0)?;
         let (w, h) = (first.texture.width, first.texture.height);
         if w == 0 || h == 0 {
@@ -1162,7 +1273,7 @@ impl MeshData {
     /// sheet seeds to flat 0 (R = 128), no coat (B = 0) and the neutral IOR of
     /// 1.5 (A = 85). The shader decodes R to a signed height, takes its
     /// gradient, and scales it by the per-texel strength G.
-    pub fn flattened_height_atlas(&self) -> Option<TextureData> {
+    fn flattened_height_atlas_raw(&self) -> Option<TextureData> {
         let first = self.layers.iter().find(|l| l.visible && l.opacity > 0.0)?;
         let (w, h) = (first.texture.width, first.texture.height);
         if w == 0 || h == 0 {
@@ -1219,7 +1330,7 @@ impl MeshData {
     /// (G/B/A, straight sRGB, white = no tint) into an RGBA atlas with the same
     /// source-over semantics as the material and height maps. Seeds to a satin
     /// 0.6 coat roughness and an untinted white emission.
-    pub fn flattened_extras_atlas(&self) -> Option<TextureData> {
+    fn flattened_extras_atlas_raw(&self) -> Option<TextureData> {
         let first = self.layers.iter().find(|l| l.visible && l.opacity > 0.0)?;
         let (w, h) = (first.texture.width, first.texture.height);
         if w == 0 || h == 0 {
@@ -1255,7 +1366,7 @@ impl MeshData {
     /// `(x0, y0)`, in one pass over the layers. A stroke touches a small
     /// rect; recompositing and re-uploading the three full atlases for it
     /// every few frames was the main per-frame cost of painting.
-    pub fn flattened_maps_region(
+    fn flattened_maps_region_raw(
         &self,
         x0: u32,
         y0: u32,
@@ -1334,7 +1445,7 @@ impl MeshData {
     /// Used with `Self::dirty` after a stroke: a frame recomposites just the
     /// texels the brush touched instead of the whole atlas. The region is
     /// clamped to the atlas bounds; with no layers it returns `None`.
-    pub fn flattened_atlas_region(&self, x0: u32, y0: u32, w: u32, h: u32) -> Option<TextureData> {
+    fn flattened_atlas_region_raw(&self, x0: u32, y0: u32, w: u32, h: u32) -> Option<TextureData> {
         let first = self.layers.first()?;
         let (tw, th) = (first.texture.width, first.texture.height);
         if w == 0 || h == 0 || tw == 0 || th == 0 {
@@ -1462,6 +1573,7 @@ impl MeshData {
             layers: vec![],
             active_layer: 0,
             dirty: None,
+            look: None,
         }
     }
 }
@@ -1903,6 +2015,7 @@ fn from_gltf(
             .unwrap_or_default(),
         active_layer: 0,
         dirty: None,
+        look: None,
     })
 }
 
@@ -2250,6 +2363,77 @@ fn find(parent: &mut [usize], mut x: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_look_gives_regions_the_same_texels_as_the_full_atlas() {
+        let (w, h) = (37u32, 29u32); // not a multiple of the pixel size
+        let mut rgba = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                rgba.extend_from_slice(&[(x * 7) as u8, (y * 9) as u8, ((x + y) * 5) as u8, 255]);
+            }
+        }
+        let mut layer = Layer::new(
+            "a",
+            TextureData {
+                width: w,
+                height: h,
+                rgba,
+            },
+        );
+        layer.roughness = 0.3;
+        let settings = crate::pixel::LookSettings {
+            enabled: true,
+            pixel_size: 4,
+            dither: crate::pixel::Dither::Bayer4,
+            dither_strength: 0.7,
+            ..Default::default()
+        };
+        let mesh = MeshData {
+            layers: vec![layer, Layer::blank("b", w, h, [0, 0, 0, 0])],
+            look: Some(std::sync::Arc::new(crate::pixel::Look::new(settings, None))),
+            ..Default::default()
+        };
+        let full = mesh.flattened_atlas().unwrap();
+        let maps = [
+            mesh.flattened_material_atlas().unwrap(),
+            mesh.flattened_height_atlas().unwrap(),
+            mesh.flattened_extras_atlas().unwrap(),
+        ];
+        for (x0, y0, rw, rh) in [
+            (5, 3, 9, 7),
+            (0, 0, 37, 29),
+            (33, 25, 10, 10),
+            (1, 27, 3, 1),
+        ] {
+            let reg = mesh.flattened_atlas_region(x0, y0, rw, rh).unwrap();
+            let reg_maps = mesh.flattened_maps_region(x0, y0, rw, rh).unwrap();
+            for y in 0..reg.height {
+                for x in 0..reg.width {
+                    let fi = (((y0 + y) * w + x0 + x) * 4) as usize;
+                    let ri = ((y * reg.width + x) * 4) as usize;
+                    assert_eq!(
+                        full.rgba[fi..fi + 4],
+                        reg.rgba[ri..ri + 4],
+                        "colour at {},{}",
+                        x0 + x,
+                        y0 + y
+                    );
+                    for (m, r) in maps.iter().zip(&reg_maps) {
+                        assert_eq!(
+                            m.rgba[fi..fi + 4],
+                            r.rgba[ri..ri + 4],
+                            "map at {},{}",
+                            x0 + x,
+                            y0 + y
+                        );
+                    }
+                }
+            }
+        }
+        // The raw composite is untouched by the look.
+        assert_ne!(mesh.flattened_atlas_raw().unwrap(), full);
+    }
+
     use super::*;
     use std::fs::File;
     use std::io::Write;
@@ -2358,6 +2542,7 @@ mod tests {
             layers: vec![a, b],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         let full = [
             mesh.flattened_material_atlas().unwrap(),

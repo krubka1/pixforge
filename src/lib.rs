@@ -20,6 +20,7 @@ mod livelink;
 mod materials;
 mod paint;
 mod palette;
+mod pixel;
 mod project;
 mod recovery;
 mod render;

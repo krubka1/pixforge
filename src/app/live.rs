@@ -195,7 +195,7 @@ pub(super) fn tick(core: &mut Core, ctx: &egui::Context) {
     let max = core.live.max_side;
     let layers = mesh.layers.iter().map(|l| l.scaled_copy(max)).collect();
     if let Some(link) = core.live.link.as_ref() {
-        link.send_layers(layers, max);
+        link.send_layers(layers, max, mesh.look.clone());
     }
     core.live.sent = Some(sig);
     core.live.last_send = Instant::now();
@@ -207,6 +207,11 @@ pub(super) fn tick(core: &mut Core, ctx: &egui::Context) {
 fn content_signature(core: &Core, mesh: &MeshData) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (core.history.edits, core.preview_gen, mesh.layers.len()).hash(&mut h);
+    // A new look is a new Arc: compare by identity.
+    mesh.look
+        .as_ref()
+        .map(|l| Arc::as_ptr(l) as usize)
+        .hash(&mut h);
     for l in &mesh.layers {
         (
             l.visible,

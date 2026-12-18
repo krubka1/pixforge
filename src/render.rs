@@ -2607,6 +2607,7 @@ mod tests {
             layers: vec![],
             active_layer: 0,
             dirty: None,
+            look: None,
         }
     }
 
@@ -2817,6 +2818,7 @@ mod tests {
             )],
             active_layer: 0,
             dirty: None,
+            look: None,
         }
     }
 
@@ -3586,6 +3588,7 @@ mod tests {
             ],
             active_layer: 1,
             dirty: None,
+            look: None,
         };
 
         let (device, queue) = device_and_queue();
@@ -4251,6 +4254,7 @@ mod tests {
             )],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         // Floor quad: z = 0, x,y in [-1, 1], normal +Z.
         hinge.positions.extend([

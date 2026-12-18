@@ -4471,6 +4471,7 @@ mod tests {
             )],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         let (s, uv_face) = (0.5f32, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]);
         push_quad(
@@ -4556,6 +4557,7 @@ mod tests {
             )],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         push_quad(
             &mut m,
@@ -4597,6 +4599,7 @@ mod tests {
             )],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         push_quad(
             &mut m,
@@ -4826,6 +4829,7 @@ mod tests {
                 layers: vec![Layer::new("Layer 1", solid_texture(64, 64, [0, 0, 0, 255]))],
                 active_layer: 0,
                 dirty: None,
+                look: None,
             };
             let v = |x: f32, z: f32, y: f32| Vec3::new(x, y, z);
             // Left plate (UV x 0..0.4), right plate (UV x 0.6..1).
@@ -4967,6 +4971,7 @@ mod tests {
                 layers: vec![Layer::new("Layer 1", solid_texture(128, 128, [0, 0, 0, 0]))],
                 active_layer: 0,
                 dirty: None,
+                look: None,
             };
             push_quad(
                 &mut m,
@@ -5038,6 +5043,7 @@ mod tests {
             )],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         // Near quad: full extent, left half of the atlas. Far quad: 0.1 behind,
         // same facing (+Z), right half of the atlas.
@@ -5109,6 +5115,7 @@ mod tests {
             )],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         push_quad(
             &mut m,
@@ -5175,6 +5182,7 @@ mod tests {
             )],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         push_quad(
             &mut m,
@@ -5881,6 +5889,7 @@ mod tests {
             layers: vec![Layer::new("Layer 1", solid_texture(TEX, TEX, bg))],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         push_quad(
             &mut m,
@@ -5983,6 +5992,7 @@ mod tests {
             layers: vec![Layer::new("Layer 1", solid_texture(TEX, TEX, bg))],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         push_quad(
             &mut m,
@@ -6360,6 +6370,7 @@ mod tests {
             )],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         push_quad(
             &mut mesh,
@@ -6414,6 +6425,7 @@ mod tests {
             ],
             active_layer: 1,
             dirty: None,
+            look: None,
         };
         push_quad(
             &mut mesh,
@@ -6493,6 +6505,7 @@ mod tests {
             )],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         push_quad(
             &mut m,
@@ -6657,6 +6670,7 @@ mod tests {
             )],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         push_quad(
             &mut m,
@@ -6717,6 +6731,7 @@ mod tests {
             )],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         // One quad, two triangles, diagonal running uv(0,0) -> uv(1,1).
         push_quad(
@@ -6815,6 +6830,7 @@ mod tests {
             )],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         push_quad(
             &mut m,
@@ -6876,6 +6892,7 @@ mod tests {
             )],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         // Left chart, top strip of the atlas, wound one way.
         push_quad(
@@ -6935,6 +6952,7 @@ mod tests {
             )],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         // Chart A: x in [0,1], u in [0, 0.25]  -> texels 0..15
         push_quad(
@@ -7113,6 +7131,7 @@ mod tests {
             )],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         // Left chart: x∈[0,1], u∈[0,0.5]. The x=1 edge (corners 3,2) is the seam.
         push_quad(
@@ -7176,6 +7195,7 @@ mod tests {
             )],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         let e = 2e-5f32;
         // Left chart x∈[0,1], u∈[0,0.5].
@@ -8462,6 +8482,7 @@ mod tests {
             layers: vec![Layer::new("L", solid_texture(8, 8, [255, 255, 255, 255]))],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         let anchor = Vec3::ZERO;
         let (axis_u, axis_v) = (Vec3::X, Vec3::Y);
@@ -8520,6 +8541,7 @@ mod tests {
             )],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         // Quad A: z=0 plane, x∈[-1,1], y∈[-1,1]. Its top edge (v3-v2) is the
         // hinge along x at y=1.
@@ -8641,6 +8663,7 @@ mod tests {
             )],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         let a = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
         push_quad(
@@ -8821,6 +8844,7 @@ mod tests {
             )],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         // Click panel: the z=0 plane (anchor axes X/Y). Triangles 0-1.
         push_quad(
@@ -9028,6 +9052,7 @@ mod tests {
             layers: vec![Layer::new("L", solid_texture(8, 8, [255, 255, 255, 255]))],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         for r in 0..4 {
             for c in 0..4 {
@@ -9077,6 +9102,7 @@ mod tests {
                 layers: vec![Layer::new("L", solid_texture(8, 8, [255, 255, 255, 255]))],
                 active_layer: 0,
                 dirty: None,
+                look: None,
             };
             for r in 0..=rows {
                 for c in 0..=cols {
@@ -9132,6 +9158,7 @@ mod tests {
             layers: vec![Layer::new("L", solid_texture(8, 8, [255, 255, 255, 255]))],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         for k in 0..24u32 {
             let a = k as f32 * std::f32::consts::TAU / 24.0;
@@ -9180,6 +9207,7 @@ mod tests {
             layers: vec![Layer::new("L", solid_texture(8, 8, [255, 255, 255, 255]))],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         let segs = 24u32;
         let bands = 3u32;
@@ -9279,6 +9307,7 @@ mod tests {
             layers: vec![Layer::new("L", solid_texture(8, 8, [255, 255, 255, 255]))],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         let (fc, fr) = (2u32, 2u32); // floor: 3 cols x∈[-1,0], 3 rows y∈[-1,1]
         for i in 0..=fr {
@@ -9381,6 +9410,7 @@ mod tests {
             )],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         for j in 0..n {
             for i in 0..n {
@@ -9475,6 +9505,7 @@ mod tests {
                 layers: vec![Layer::new("Layer 1", solid_texture(64, 64, bg))],
                 active_layer: 0,
                 dirty: None,
+                look: None,
             };
             push_quad(
                 &mut m,
@@ -9498,6 +9529,7 @@ mod tests {
                 layers: vec![Layer::new("Layer 1", solid_texture(64, 64, bg))],
                 active_layer: 0,
                 dirty: None,
+                look: None,
             };
             push_quad(
                 &mut m,
@@ -9647,6 +9679,7 @@ mod tests {
                 layers: vec![Layer::new(label, solid_texture(64, 64, [10, 10, 10, 255]))],
                 active_layer: 0,
                 dirty: None,
+                look: None,
             };
             push_quad(
                 &mut m,
@@ -9883,6 +9916,7 @@ mod island_mask_edge_tests {
             layers: vec![crate::io::Layer::blank("Base", 1024, 1024, [255; 4])],
             active_layer: 0,
             dirty: None,
+            look: None,
         };
         let m = uv_island_mask(&mesh, (0.5, 0.5)).expect("on the mesh");
         assert!(m.contains(0, 0) && m.contains(1023, 1023));

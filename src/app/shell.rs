@@ -873,6 +873,11 @@ fn properties_ui(ui: &mut Ui, core: &mut Core) {
             "Blend, opacity, mask and surface material",
         ),
         (SideTab::Bake, "Maps", "Baked mesh maps and smart materials"),
+        (
+            SideTab::Look,
+            "Look",
+            "Pixel look: pixel size, palette, dither and baked shading",
+        ),
     ];
     let (strip, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), egui::Sense::hover());
@@ -953,6 +958,7 @@ fn properties_ui(ui: &mut Ui, core: &mut Core) {
                         SideTab::Color => super::panels::color_tab_ui(ui, core),
                         SideTab::Layer => super::panels::layer_props_ui(ui, core),
                         SideTab::Bake => smart_materials_ui(ui, core),
+                        SideTab::Look => super::look::look_tab_ui(ui, core),
                     }
                 });
         });

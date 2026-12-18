@@ -57,6 +57,14 @@ as well as the exported normal map.
   applied (baked into the layer's alpha). **New Fill Layer** gives you a
   layer of solid colour behind a black mask: set its material once (gold,
   rubber, rust), then paint where it goes.
+- **Pixel look.** The Look tab turns the painted texture into pixel art as
+  the last step of compositing, without touching your layers: a pixel size,
+  colours snapped to a palette (yours, one built from the texture, or a bit
+  depth per channel) with Bayer, noise or custom-image dithering, and
+  **baked shading**: lighting from the mesh's shape (light direction, cel
+  bands, a shadow tint, AO, lit edges, dark cavities) painted in before the
+  palette, so the shading itself comes out as pixel art. Every view, export
+  and the Blender live link show the result, and it is saved with the project.
 - **Smart masks.** Generate a layer's mask from the baked mesh maps — edges,
   cavities, occlusion, thinness, facing-up or world height through a levels
   ramp, broken up by world-space noise — then paint over the result.

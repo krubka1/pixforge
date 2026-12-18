@@ -716,6 +716,7 @@ mod tests {
             )],
             active_layer: 0,
             dirty: None,
+            look: None,
         }
     }
 

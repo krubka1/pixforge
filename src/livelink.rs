@@ -88,10 +88,14 @@ pub enum Incoming {
     Status(String),
 }
 
+/// A layer stack to flatten and send: the layers, the longest side to send
+/// them at (0 = full size) and the pixel look to apply.
+type TextureJob = (Vec<Layer>, u32, Option<Arc<crate::pixel::Look>>);
+
 /// Latest layer stack waiting to be sent, shared with the writer thread.
 #[derive(Default)]
 struct Outbox {
-    pending: Option<(Vec<Layer>, u32)>,
+    pending: Option<TextureJob>,
     /// Small control frames (kind, payload), sent before any textures.
     control: Vec<(u8, Vec<u8>)>,
     /// Bumped per connection, so a writer from an old connection exits.
@@ -160,10 +164,15 @@ impl LiveLink {
     /// Queues the layer stack for sending, replacing anything not yet sent:
     /// a slow Blender only ever gets the newest state. Maps are capped at
     /// `max_side` texels on their longest side (0 = full size).
-    pub fn send_layers(&self, layers: Vec<Layer>, max_side: u32) {
+    pub fn send_layers(
+        &self,
+        layers: Vec<Layer>,
+        max_side: u32,
+        look: Option<Arc<crate::pixel::Look>>,
+    ) {
         let (lock, cv) = &*self.outbox;
         if let Ok(mut o) = lock.lock() {
-            o.pending = Some((layers, max_side));
+            o.pending = Some((layers, max_side, look));
             cv.notify_all();
         }
     }
@@ -295,7 +304,7 @@ fn reader_loop(
 
 enum Job {
     Control(Vec<(u8, Vec<u8>)>),
-    Textures((Vec<Layer>, u32)),
+    Textures(TextureJob),
 }
 
 fn writer_loop(
@@ -334,8 +343,8 @@ fn writer_loop(
                     }
                 }
             }
-            Job::Textures((layers, max_side)) => {
-                let Some(payload) = textures_payload(layers, max_side) else {
+            Job::Textures((layers, max_side, look)) => {
+                let Some(payload) = textures_payload(layers, max_side, look) else {
                     continue;
                 };
                 if write_frame(&mut stream, KIND_TEXTURES, &payload).is_err() {
@@ -348,11 +357,19 @@ fn writer_loop(
 
 /// Flattens `layers` into the glTF-style maps the add-on wires up: base
 /// colour, ORM, OpenGL normal and emissive.
-pub fn textures_payload(mut layers: Vec<Layer>, max_side: u32) -> Option<Vec<u8>> {
+pub fn textures_payload(
+    mut layers: Vec<Layer>,
+    max_side: u32,
+    mut look: Option<Arc<crate::pixel::Look>>,
+) -> Option<Vec<u8>> {
     let longest = layers
         .first()
         .map_or(0, |l| l.texture.width.max(l.texture.height));
     if max_side > 0 && longest > max_side {
+        // Smaller maps keep the same art: the pixel size shrinks with them.
+        if let Some(l) = look.as_mut() {
+            *l = Arc::new(l.scaled(max_side as f32 / longest as f32));
+        }
         for l in &mut layers {
             l.texture = crate::io::resize_atlas(&l.texture, max_side);
             if let Some(m) = l.mask.as_mut() {
@@ -366,6 +383,7 @@ pub fn textures_payload(mut layers: Vec<Layer>, max_side: u32) -> Option<Vec<u8>
     }
     let mesh = MeshData {
         layers,
+        look,
         ..Default::default()
     };
     let set = crate::export::texture_set(&mesh, crate::export::ExportPreset::Gltf, "live")?;
@@ -669,7 +687,7 @@ mod tests {
     #[test]
     fn textures_payload_holds_four_capped_maps() {
         let layers = vec![Layer::blank("l", 64, 32, [10, 20, 30, 255])];
-        let p = textures_payload(layers, 16).unwrap();
+        let p = textures_payload(layers, 16, None).unwrap();
         let (w, h) = (
             u32::from_le_bytes(p[0..4].try_into().unwrap()),
             u32::from_le_bytes(p[4..8].try_into().unwrap()),
@@ -725,7 +743,7 @@ mod tests {
         write_frame(
             &mut frame,
             KIND_TEXTURES,
-            &textures_payload(layers, 0).unwrap(),
+            &textures_payload(layers, 0, None).unwrap(),
         )
         .unwrap();
         let out = addon_script("--decode-textures", &frame).expect("decoder ran");
@@ -768,7 +786,7 @@ mod tests {
         // PixForge greets, then streams the maps it was given.
         let (kind, _) = read_frame(&mut client).unwrap().unwrap();
         assert_eq!(kind, KIND_HELLO);
-        link.send_layers(vec![Layer::blank("l", 8, 8, [1, 2, 3, 255])], 0);
+        link.send_layers(vec![Layer::blank("l", 8, 8, [1, 2, 3, 255])], 0, None);
         let (kind, payload) = read_frame(&mut client).unwrap().unwrap();
         assert_eq!(kind, KIND_TEXTURES);
         assert_eq!(payload[8], 4);
