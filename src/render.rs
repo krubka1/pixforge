@@ -2426,10 +2426,21 @@ mod tests {
     use crate::io::{load_gltf, Layer, TextureData};
     use glam::Vec3;
 
+    static GPU_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// Held for the length of a GPU test. It comes first in the tuple so it
+    /// is dropped last, after the device and queue.
+    type GpuLock = std::sync::MutexGuard<'static, ()>;
+
     /// A GPU for the offscreen tests, or `None` (the test is skipped) on a
     /// machine without one. With `PIXFORGE_REQUIRE_GPU` set (CI sets it), a
     /// missing GPU fails the test instead, so coverage can't silently vanish.
-    fn device_and_queue() -> Option<(wgpu::Device, wgpu::Queue)> {
+    fn device_and_queue() -> Option<(GpuLock, wgpu::Device, wgpu::Queue)> {
+        // One GPU test at a time: drivers such as Mesa's lavapipe (the
+        // software Vulkan used on CI) can crash when many threads create and
+        // drop devices at once. The other tests still run in parallel.
+        let lock = GPU_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let got = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::default(),
@@ -2446,7 +2457,7 @@ mod tests {
             .map_err(|e| format!("no device: {e}"))
         });
         match got {
-            Ok(dq) => Some(dq),
+            Ok((device, queue)) => Some((lock, device, queue)),
             Err(e) if std::env::var_os("PIXFORGE_REQUIRE_GPU").is_some() => {
                 panic!("{e} (PIXFORGE_REQUIRE_GPU is set)")
             }
@@ -2656,7 +2667,7 @@ mod tests {
         // not only in its reflections: a fully transparent quad leaves the whole
         // frame as the backdrop, which flips between the analytic sky gradient
         // and a white environment map.
-        let Some((device, queue)) = device_and_queue() else {
+        let Some((_gpu, device, queue)) = device_and_queue() else {
             return;
         };
         let mesh = textured_quad([0, 0, 0, 0]);
@@ -2731,7 +2742,7 @@ mod tests {
 
     #[test]
     fn environment_changes_the_lighting_and_clears_back_to_sky() {
-        let Some((device, queue)) = device_and_queue() else {
+        let Some((_gpu, device, queue)) = device_and_queue() else {
             return;
         };
         let mesh = manual_triangle().with_texture(crate::io::default_albedo());
@@ -2874,7 +2885,7 @@ mod tests {
         // A fully transparent albedo (alpha 0) must render NOTHING: its
         // fragments are discarded, so the pixel keeps the clear backdrop.
         // Nothing is composited over the transparent part.
-        let Some((device, queue)) = device_and_queue() else {
+        let Some((_gpu, device, queue)) = device_and_queue() else {
             return;
         };
         let mesh = textured_quad([0, 0, 0, 0]);
@@ -2937,7 +2948,7 @@ mod tests {
         // source-over blended toward whatever is behind it (the clear
         // backdrop). It must NOT vanish (alpha == 0 discard) and must NOT turn
         // black or stay fully red — the backdrop shows through it.
-        let Some((device, queue)) = device_and_queue() else {
+        let Some((_gpu, device, queue)) = device_and_queue() else {
             return;
         };
         let mesh = textured_quad([200, 0, 0, 128]);
@@ -3024,7 +3035,7 @@ mod tests {
     fn render_then_render_after_texture_update_changes_texels() {
         use crate::paint::{apply_stamp, brush_radius_world, mesh_raycast, StampMode};
 
-        let Some((device, queue)) = device_and_queue() else {
+        let Some((_gpu, device, queue)) = device_and_queue() else {
             return;
         };
         let mesh = textured_quad([50, 100, 150, 255]);
@@ -3103,7 +3114,7 @@ mod tests {
 
     #[test]
     fn update_texture_region_patches_only_the_rect() {
-        let Some((device, queue)) = device_and_queue() else {
+        let Some((_gpu, device, queue)) = device_and_queue() else {
             return;
         };
         let mesh = textured_quad([50, 100, 150, 255]);
@@ -3191,7 +3202,7 @@ mod tests {
 
     #[test]
     fn renders_triangle_offscreen() {
-        let Some((device, queue)) = device_and_queue() else {
+        let Some((_gpu, device, queue)) = device_and_queue() else {
             return;
         };
         let px = render_and_read(&device, &queue, &manual_triangle());
@@ -3253,7 +3264,7 @@ mod tests {
 
         let mut mesh = MeshData::uv_sphere(0.6, 12, 16).with_texture(default_albedo());
 
-        let Some((device, queue)) = device_and_queue() else {
+        let Some((_gpu, device, queue)) = device_and_queue() else {
             return;
         };
         let mut renderer = Renderer::new(device.clone(), queue.clone());
@@ -3359,7 +3370,7 @@ mod tests {
         }
         let mut mesh = MeshData::uv_sphere(0.6, 12, 16).with_texture(solid);
 
-        let Some((device, queue)) = device_and_queue() else {
+        let Some((_gpu, device, queue)) = device_and_queue() else {
             return;
         };
         let mut renderer = Renderer::new(device.clone(), queue.clone());
@@ -3472,7 +3483,7 @@ mod tests {
         }
         let mut mesh = MeshData::uv_sphere(0.6, 12, 16).with_texture(solid);
 
-        let Some((device, queue)) = device_and_queue() else {
+        let Some((_gpu, device, queue)) = device_and_queue() else {
             return;
         };
         let mut renderer = Renderer::new(device.clone(), queue.clone());
@@ -3625,7 +3636,7 @@ mod tests {
             look: None,
         };
 
-        let Some((device, queue)) = device_and_queue() else {
+        let Some((_gpu, device, queue)) = device_and_queue() else {
             return;
         };
         let px = render_and_read(&device, &queue, &mesh);
@@ -3665,7 +3676,7 @@ mod tests {
             mesh.flattened_atlas().is_some_and(|t| t.rgba.len() >= 4),
             "expected a base-color texture atlas for {path}"
         );
-        let Some((device, queue)) = device_and_queue() else {
+        let Some((_gpu, device, queue)) = device_and_queue() else {
             return;
         };
         let px = render_and_read(&device, &queue, &mesh);
@@ -3686,7 +3697,7 @@ mod tests {
         // A solid flat quad renders with a view-dependent PBR gradient; the shader
         // UV checker and grid overlays must each visibly recolor the frame,
         // add tone variety, and differ from each other.
-        let Some((device, queue)) = device_and_queue() else {
+        let Some((_gpu, device, queue)) = device_and_queue() else {
             return;
         };
         let mesh = textured_quad([160, 160, 160, 255]);
@@ -3713,7 +3724,7 @@ mod tests {
         // sun intensity, sky light, metallic and the interior fill each change
         // the lit quad's output. The quad faces the camera, so the sun term
         // (from +X/+Y/+Z) is strongest off-center — just require visible deltas.
-        let Some((device, queue)) = device_and_queue() else {
+        let Some((_gpu, device, queue)) = device_and_queue() else {
             return;
         };
         let mesh = textured_quad([180, 180, 180, 255]);
@@ -3835,7 +3846,7 @@ mod tests {
         // shows up as a bright/dark split. With the sun toggled off the direct
         // term AND the camera fill (which keys off the sun direction) must
         // both vanish — leaving only the uniform skybox on every face.
-        let Some((device, queue)) = device_and_queue() else {
+        let Some((_gpu, device, queue)) = device_and_queue() else {
             return;
         };
         let mut sphere = MeshData::uv_sphere(1.0, 48, 64);
@@ -4013,7 +4024,7 @@ mod tests {
         // parked near the silhouette, where front and back depths are equal;
         // a convex model like this sphere still must show the mask only on the
         // visible surface fragments.
-        let Some((device, queue)) = device_and_queue() else {
+        let Some((_gpu, device, queue)) = device_and_queue() else {
             return;
         };
         let mut sphere = MeshData::uv_sphere(1.0, 48, 64);
@@ -4167,7 +4178,7 @@ mod tests {
     fn brush_overlay_conforms_to_the_surface() {
         // The cursor mask must tint exactly the surface fragments inside the
         // brush footprint — nothing outside it, and never 'through' the model.
-        let Some((device, queue)) = device_and_queue() else {
+        let Some((_gpu, device, queue)) = device_and_queue() else {
             return;
         };
         let mut sphere = MeshData::uv_sphere(1.0, 48, 64);
@@ -4286,7 +4297,7 @@ mod tests {
         // measures each texel in its own face plane, so the cursor must too:
         // every tinted pixel stays within `half` of the hinge along its face,
         // and the mask still presents the square's true size on each face.
-        let Some((device, queue)) = device_and_queue() else {
+        let Some((_gpu, device, queue)) = device_and_queue() else {
             return;
         };
         let mut hinge = MeshData {
@@ -4465,7 +4476,7 @@ mod tests {
         // a central-dot sprite tints a central patch and LEAVES the surrounding
         // square within the footprint untouched (the sprite's transparent alpha
         // gates it), matching the real stamp.
-        let Some((device, queue)) = device_and_queue() else {
+        let Some((_gpu, device, queue)) = device_and_queue() else {
             return;
         };
         let mut sphere = MeshData::uv_sphere(1.0, 48, 64);
@@ -4591,7 +4602,7 @@ mod tests {
         // the footprint upright — the sprite's top-left tile must reach the
         // image's top-left corner, matching the 2D preview — not a mirrored
         // position (the v-coordinate used to be flipped in the overlay shader).
-        let Some((device, queue)) = device_and_queue() else {
+        let Some((_gpu, device, queue)) = device_and_queue() else {
             return;
         };
         let mut sphere = MeshData::uv_sphere(1.0, 48, 64);

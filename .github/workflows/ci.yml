@@ -79,9 +79,18 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
 
-      # Without this the renderer tests skip themselves when no GPU is found.
+      # Without PIXFORGE_REQUIRE_GPU the renderer tests skip themselves when
+      # no GPU is found. On Linux the tests run one at a time: lavapipe has
+      # crashed (SIGSEGV) under parallel tests there, and with one thread
+      # the log names the test that was running if it ever happens again.
       - name: cargo test
-        run: cargo test --locked
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            cargo test --locked -- --test-threads=1
+          else
+            cargo test --locked
+          fi
         env:
           PIXFORGE_REQUIRE_GPU: "1"
 
