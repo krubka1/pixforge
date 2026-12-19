@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.2.1 - 2026-12-19
+
+### New
+
+- **Shape stamps.** Star, Heart, Triangle, Hexagon, Moon, Sparkle and Cross
+  in the brush picker, with crisp edges at any size. They stamp the same in
+  the 3D view and the 2D canvas.
+
+### Fixed
+
+- **File dialogs no longer freeze the app.** The window keeps drawing while
+  a dialog is open.
+- **Gaps in 2D strokes.** Zoomed in on a small texture, even spacing 0 left
+  gaps between dabs. Strokes are now continuous at any zoom.
+- **Colour picker.** Picking an empty spot no longer gives an invisible
+  brush (it now picks nothing). In 2D it takes exactly the pixel under the
+  cursor, and a pick made while editing a mask is no longer lost.
+- **Images with the wrong extension.** A JPEG or WebP saved as `.png` now
+  opens as a decal, brush, dither pattern, environment or imported image
+  instead of failing with "Invalid PNG signature".
+
+### Notes
+
+- With `RUST_LOG=info`, the log now records every status message and what
+  triggered each slow full texture upload, to help track down bugs and lag.
+
 ## 0.2.0 - 2026-12-18
 
 ### New

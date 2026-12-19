@@ -1,6 +1,6 @@
 [package]
 name = "pixforge"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Stylized 3D texture painter - paint directly on your mesh with a PBR preview, then export glTF 2.0"
 license = "GPL-3.0-or-later"
