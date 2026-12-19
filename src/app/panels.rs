@@ -270,8 +270,8 @@ fn relay_material_pattern(core: &mut Core) {
     );
     mat.rebake(mesh, &mut layer, scale);
     mesh.layers[active] = layer;
-    core.needs_texture_upload = true;
-    core.needs_material_upload = true;
+    request_upload!(core, texture);
+    request_upload!(core, material);
     core.preview_gen += 1;
     core.status = format!("{} pattern size {:.2}", mat.name, scale);
 }
@@ -614,8 +614,8 @@ pub(super) fn layer_props_ui(ui: &mut Ui, core: &mut Core) {
         });
     });
     if refresh {
-        core.needs_texture_upload = true;
-        core.needs_material_upload = true;
+        request_upload!(core, texture);
+        request_upload!(core, material);
         core.preview_gen += 1;
         ui.ctx().request_repaint();
     }
@@ -742,8 +742,8 @@ pub(super) fn apply_mask_op(core: &mut Core, op: MaskOp) {
     };
     core.stroke = None;
     core.stroke_2d = None;
-    core.needs_texture_upload = true;
-    core.needs_material_upload = true;
+    request_upload!(core, texture);
+    request_upload!(core, material);
     core.preview_gen += 1;
 }
 
@@ -1021,7 +1021,7 @@ fn material_ui(ui: &mut Ui, core: &mut Core) {
         l.clearcoat_roughness = s.7;
         l.specular_ior = s.8;
         l.emissive_color = s.9;
-        core.needs_material_upload = true;
+        request_upload!(core, material);
     }
 }
 

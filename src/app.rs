@@ -4,6 +4,21 @@ use std::sync::Arc;
 use egui::{ColorImage, Id, TextureHandle, Ui};
 use egui_dock::{DockState, NodeIndex};
 
+/// Asks for a full re-upload of the colour atlas (`texture`) or the
+/// material maps (`material`) and records the line that asked, which the
+/// log names when the upload runs: full uploads are slow at 2K-4K, and
+/// this is how a session log tells what keeps requesting them.
+macro_rules! request_upload {
+    ($core:expr, texture) => {{
+        $core.needs_texture_upload = true;
+        $core.texture_upload_from = Some((file!(), line!()));
+    }};
+    ($core:expr, material) => {{
+        $core.needs_material_upload = true;
+        $core.material_upload_from = Some((file!(), line!()));
+    }};
+}
+
 mod canvas2d;
 use canvas2d::Canvas2D;
 mod decals;
@@ -127,6 +142,9 @@ struct Core {
     /// re-uploads the material map (roughness/metallic/emissive/ao) to the GPU
     /// texture separate from the albedo atlas.
     needs_material_upload: bool,
+    /// Where the pending full uploads were requested (see `request_upload!`).
+    texture_upload_from: Option<(&'static str, u32)>,
+    material_upload_from: Option<(&'static str, u32)>,
     /// Texels painted since the last material upload (x0, y0, x1, y1,
     /// inclusive). Painting only changes this rect of the material, height
     /// and extras maps, so it is uploaded alone; anything that sets
@@ -404,8 +422,8 @@ fn ensure_paint_layer(core: &mut Core) {
     }
     core.stroke = None;
     core.stroke_2d = None;
-    core.needs_texture_upload = true;
-    core.needs_material_upload = true;
+    request_upload!(core, texture);
+    request_upload!(core, material);
     core.preview_gen += 1;
 }
 
@@ -2081,6 +2099,8 @@ impl PixForgeApp {
             icons: load_icons(&cc.egui_ctx),
             needs_texture_upload: false,
             needs_material_upload: false,
+            texture_upload_from: None,
+            material_upload_from: None,
             material_region: None,
             last_material_upload: std::time::Instant::now(),
             vp_scale: 1.0,
@@ -2351,8 +2371,8 @@ impl PixForgeApp {
                 let li = mesh.active_layer;
                 mesh.layers[li].texture = img;
                 self.core.stroke = None;
-                self.core.needs_texture_upload = true;
-                self.core.needs_material_upload = true;
+                request_upload!(self.core, texture);
+                request_upload!(self.core, material);
                 self.core.preview_gen += 1;
                 self.core.status = format!("Imported image onto layer {}", li + 1);
             }
@@ -3436,8 +3456,8 @@ fn restore_snapshot(core: &mut Core, snap: LayerStackSnapshot) {
     }
     core.stroke = None;
     core.stroke_2d = None;
-    core.needs_texture_upload = true;
-    core.needs_material_upload = true;
+    request_upload!(core, texture);
+    request_upload!(core, material);
     core.preview_gen += 1;
 }
 
@@ -3537,8 +3557,8 @@ fn apply_smart_material(core: &mut Core) {
     core.renaming = None;
     core.stroke = None;
     core.stroke_2d = None;
-    core.needs_texture_upload = true;
-    core.needs_material_upload = true;
+    request_upload!(core, texture);
+    request_upload!(core, material);
     core.preview_gen += 1;
     core.status = format!("Applied {} ({n} layers)", draft.name);
 }
@@ -3933,8 +3953,8 @@ fn finish_texture_change(core: &mut Core, status: String) {
     core.stroke = None;
     core.stroke_2d = None;
     core.canvas2d.refit();
-    core.needs_texture_upload = true;
-    core.needs_material_upload = true;
+    request_upload!(core, texture);
+    request_upload!(core, material);
     core.preview_gen += 1;
     core.status = status;
 }
@@ -3982,13 +4002,13 @@ fn flush_paint_edit(core: &mut Core) {
             });
         } else {
             core.preview_patch = None;
-            core.needs_texture_upload = true;
-            core.needs_material_upload = true;
+            request_upload!(core, texture);
+            request_upload!(core, material);
         }
     } else {
         core.preview_patch = None;
-        core.needs_texture_upload = true;
-        core.needs_material_upload = true;
+        request_upload!(core, texture);
+        request_upload!(core, material);
     }
     core.preview_gen += 1;
 }
@@ -4624,6 +4644,9 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
     // Push any freshly painted texels to the GPU before the render below: the
     // layers are flattened on the CPU, so upload is the composited atlas.
     if core.needs_texture_upload {
+        if let Some((file, line)) = core.texture_upload_from.take() {
+            log::info!("full colour upload, requested at {file}:{line}");
+        }
         perf::section("3D: full colour upload", || {
             if let (Some(tex), renderer) = (
                 core.mesh.as_ref().and_then(|m| m.flattened_atlas()),
@@ -4658,7 +4681,7 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
                 })
             });
             if !done {
-                core.needs_material_upload = true;
+                request_upload!(core, material);
             }
             core.material_region = None;
         }
@@ -4674,6 +4697,9 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
         };
         if due {
             core.material_region = None;
+            if let Some((file, line)) = core.material_upload_from.take() {
+                log::info!("full maps upload, requested at {file}:{line}");
+            }
             let _t = perf::Timer::new("3D: full maps upload");
             let material_map = core
                 .mesh
@@ -6589,8 +6615,8 @@ fn layers_ui(ui: &mut Ui, core: &mut Core) {
     }
 
     if needs_refresh {
-        core.needs_texture_upload = true;
-        core.needs_material_upload = true;
+        request_upload!(core, texture);
+        request_upload!(core, material);
         core.preview_gen += 1;
         ui.ctx().request_repaint();
     }

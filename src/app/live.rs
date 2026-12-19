@@ -286,8 +286,8 @@ fn adopt(core: &mut Core, object: String, mut mesh: MeshData) {
     core.mesh = Some(mesh);
     core.needs_fit = true;
     core.canvas2d.refit();
-    core.needs_texture_upload = true;
-    core.needs_material_upload = true;
+    request_upload!(core, texture);
+    request_upload!(core, material);
     core.preview_gen += 1;
     core.stroke = None;
     core.stroke_2d = None;
@@ -326,7 +326,7 @@ fn update_geometry(core: &mut Core, geom: MeshData) {
     core.bounds_radius = mesh_bounds_radius(mesh, core.center);
     core.smart.invalidate();
     core.hover_unwrap = None;
-    core.needs_material_upload = true;
+    request_upload!(core, material);
     let tris = mesh.indices.len() / 3;
     super::decals::rerender_all(core);
     core.status = format!(

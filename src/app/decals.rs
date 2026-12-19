@@ -194,8 +194,8 @@ fn render_layer(core: &mut Core, i: usize, full: bool) {
     mesh.dirty = None;
     core.stroke = None;
     core.stroke_2d = None;
-    core.needs_texture_upload = true;
-    core.needs_material_upload = true;
+    request_upload!(core, texture);
+    request_upload!(core, material);
     core.preview_gen += 1;
 }
 
@@ -216,7 +216,7 @@ pub(super) fn rerender_all(core: &mut Core) {
 
 /// Loads an image for a decal, capped at `MAX_DECAL_SIDE`.
 fn load_decal_image(path: &std::path::Path) -> Result<TextureData, String> {
-    let img = image::open(path).map_err(|e| e.to_string())?;
+    let img = crate::io::open_image(path).map_err(|e| e.to_string())?;
     let img = if img.width().max(img.height()) > MAX_DECAL_SIDE {
         img.resize(
             MAX_DECAL_SIDE,
@@ -445,7 +445,7 @@ fn request_thumb(ctx: &egui::Context, state: &mut DecalState, path: &str) {
     state.thumbs.insert(path.to_string(), Thumb::Loading);
     let (path, ctx) = (path.to_string(), ctx.clone());
     std::thread::spawn(move || {
-        let img = image::open(&path).ok().map(|img| {
+        let img = crate::io::open_image(&path).ok().map(|img| {
             let t = img.thumbnail(128, 128).to_rgba8();
             egui::ColorImage::from_rgba_unmultiplied(
                 [t.width() as usize, t.height() as usize],

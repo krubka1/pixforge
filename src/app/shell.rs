@@ -1480,8 +1480,8 @@ pub(super) fn apply_layer_op(core: &mut Core, op: LayerOp) {
     core.renaming = None;
     core.stroke = None;
     core.stroke_2d = None;
-    core.needs_texture_upload = true;
-    core.needs_material_upload = true;
+    request_upload!(core, texture);
+    request_upload!(core, material);
     core.preview_gen += 1;
 }
 

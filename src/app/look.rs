@@ -46,8 +46,8 @@ fn refresh(core: &mut Core) {
     if let Some(mesh) = core.mesh.as_mut() {
         mesh.dirty = None;
     }
-    core.needs_texture_upload = true;
-    core.needs_material_upload = true;
+    request_upload!(core, texture);
+    request_upload!(core, material);
     core.preview_gen += 1;
 }
 
@@ -386,7 +386,7 @@ pub(super) fn load_pattern(core: &mut Core, path: &std::path::Path) {
 }
 
 fn read_pattern(core: &mut Core, path: &std::path::Path) -> Option<crate::pixel::ThresholdMap> {
-    let img = match image::open(path) {
+    let img = match crate::io::open_image(path) {
         Ok(img) => img.to_rgba8(),
         Err(e) => {
             core.status = format!("Could not open the pattern: {e}");
