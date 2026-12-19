@@ -88,6 +88,8 @@ impl Default for LayoutMemory {
 }
 
 pub struct PixForgeApp {
+    /// The last status message written to the log.
+    logged_status: String,
     /// Legacy docking layout. No longer drives the UI (the layout is fixed
     /// regions now), but kept so `ui_layout.msgpack` stays readable by older
     /// builds and older files keep loading their other settings.
@@ -2217,6 +2219,7 @@ impl PixForgeApp {
         apply_theme(&cc.egui_ctx, core.theme_pref);
 
         Self {
+            logged_status: String::new(),
             dock_state,
             core,
             perf: Default::default(),
@@ -2667,13 +2670,20 @@ impl eframe::App for PixForgeApp {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.poll_dialogs();
         if !self.perf.enabled() {
-            return self.frame_ui(ui, frame);
+            self.frame_ui(ui, frame);
+        } else {
+            let start = std::time::Instant::now();
+            self.frame_ui(ui, frame);
+            let busy = ui.input(|i| i.pointer.any_down());
+            let core = &self.core;
+            self.perf.frame(start, busy, || perf::describe(core));
         }
-        let start = std::time::Instant::now();
-        self.frame_ui(ui, frame);
-        let busy = ui.input(|i| i.pointer.any_down());
-        let core = &self.core;
-        self.perf.frame(start, busy, || perf::describe(core));
+        // Every status-bar message also goes to the log (RUST_LOG=info), so
+        // a log of a session tells what happened and what went wrong.
+        if self.core.status != self.logged_status {
+            log::info!("status: {}", self.core.status);
+            self.logged_status.clone_from(&self.core.status);
+        }
     }
 }
 
