@@ -4579,10 +4579,8 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
             if paint_mask {
                 core.brush.color = brush_color;
             }
-            if let Some(c) = picked {
-                core.brush.color = c;
-                core.active_tool = 0;
-                core.status = format!("Picked rgb({}, {}, {}) — back to Brush", c[0], c[1], c[2]);
+            if let Some(texel) = picked {
+                apply_pick(core, texel);
             }
             if painted {
                 // Paint/erase/fill only touch a bounded texel rect on the active
@@ -5954,6 +5952,20 @@ fn brush_thumb_image(sprite: &crate::io::TextureData) -> ColorImage {
         })
         .collect();
     ColorImage::new([sprite.width as usize, sprite.height as usize], pixels)
+}
+
+/// Takes a picked texel as the brush colour and switches back to the Brush
+/// (the same in the 3D view and the 2D canvas). An empty texel picks
+/// nothing: the brush keeps its colour and the Pick tool stays on.
+fn apply_pick(core: &mut Core, texel: [u8; 4]) {
+    match crate::paint::picked_brush_color(texel) {
+        Some(c) => {
+            core.brush.color = c;
+            core.active_tool = 0;
+            core.status = format!("Picked rgb({}, {}, {}) — back to Brush", c[0], c[1], c[2]);
+        }
+        None => core.status = "Nothing to pick there: that spot is empty".to_string(),
+    }
 }
 
 /// Where the brush library lives: `$PIXFORGE_BRUSHES` if set, else a

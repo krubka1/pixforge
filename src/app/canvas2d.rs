@@ -465,6 +465,7 @@ pub(super) fn texture_ui(ui: &mut Ui, core: &mut Core) {
                         // with `prev_kind` on every way out of this branch.
                         let paint_mask = painting_mask(core);
                         let prev_color = core.brush.color;
+                        let mut picked: Option<[u8; 4]> = None;
                         if paint_mask {
                             core.brush.color = MASK_PAINT;
                         }
@@ -482,30 +483,15 @@ pub(super) fn texture_ui(ui: &mut Ui, core: &mut Core) {
                             // cursor UV and switch back to Brush. The composite
                             // (what's on screen) is flattened lazily only on
                             // press — a discrete action, not per frame.
+                            // Applied after the brush colour is restored
+                            // below, so a pick made while editing a mask
+                            // isn't overwritten.
                             if pressed {
-                                if let Some(flat) =
-                                    core.mesh.as_ref().and_then(|m| m.flattened_atlas())
-                                {
-                                    let px = (u * flat.width as f32).round() as u32;
-                                    let py = (v * flat.height as f32).round() as u32;
-                                    let px = px.min(flat.width.saturating_sub(1));
-                                    let py = py.min(flat.height.saturating_sub(1));
-                                    let idx = ((py * flat.width + px) * 4) as usize;
-                                    if idx + 3 < flat.rgba.len() {
-                                        let c: [u8; 4] = [
-                                            flat.rgba[idx],
-                                            flat.rgba[idx + 1],
-                                            flat.rgba[idx + 2],
-                                            flat.rgba[idx + 3],
-                                        ];
-                                        core.brush.color = c;
-                                        core.active_tool = 0;
-                                        core.status = format!(
-                                            "Picked rgba({}, {}, {}, {}) — back to Brush",
-                                            c[0], c[1], c[2], c[3]
-                                        );
-                                    }
-                                }
+                                picked = core
+                                    .mesh
+                                    .as_ref()
+                                    .and_then(|m| m.flattened_atlas())
+                                    .map(|flat| crate::paint::pick_color_uv(&flat, (u, v)));
                             }
                         } else if core.active_tool == 2 {
                             // Fill tool: flood the region around the click with
@@ -657,11 +643,16 @@ pub(super) fn texture_ui(ui: &mut Ui, core: &mut Core) {
                                 // Pattern-aligned texture strokes share this
                                 // spaced dab loop and the `stroke_alpha`
                                 // replace buffer, so overlaps stay flat.
-                                let spacing = if st.pattern.is_some() {
+                                // Spacing is in screen px, like the radius:
+                                // convert it to texels the same way, or when
+                                // zoomed in on a small texture the step is
+                                // many times the dab and leaves gaps.
+                                let spacing_px = if st.pattern.is_some() {
                                     core.brush.pattern_spacing()
                                 } else {
                                     core.brush.effective_spacing()
                                 };
+                                let spacing = (spacing_px * (tw as f32 / pw)).max(0.1);
                                 let mut dabs: Vec<egui::Pos2> = Vec::new();
                                 let to_px = |x: f32, y: f32| egui::pos2(x * tw_f, y * th_f);
 
@@ -718,6 +709,9 @@ pub(super) fn texture_ui(ui: &mut Ui, core: &mut Core) {
                         core.brush.kind = prev_kind;
                         if paint_mask {
                             core.brush.color = prev_color;
+                        }
+                        if let Some(texel) = picked {
+                            apply_pick(core, texel);
                         }
                     }
                 }
