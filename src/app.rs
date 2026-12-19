@@ -4,9 +4,25 @@ use std::sync::Arc;
 use egui::{ColorImage, Id, TextureHandle, Ui};
 use egui_dock::{DockState, NodeIndex};
 
+/// Asks for a full re-upload of the colour atlas (`texture`) or the
+/// material maps (`material`) and records the line that asked, which the
+/// log names when the upload runs: full uploads are slow at 2K-4K, and
+/// this is how a session log tells what keeps requesting them.
+macro_rules! request_upload {
+    ($core:expr, texture) => {{
+        $core.needs_texture_upload = true;
+        $core.texture_upload_from = Some((file!(), line!()));
+    }};
+    ($core:expr, material) => {{
+        $core.needs_material_upload = true;
+        $core.material_upload_from = Some((file!(), line!()));
+    }};
+}
+
 mod canvas2d;
 use canvas2d::Canvas2D;
 mod decals;
+mod dialogs;
 mod live;
 mod look;
 mod panels;
@@ -87,6 +103,8 @@ impl Default for LayoutMemory {
 }
 
 pub struct PixForgeApp {
+    /// The last status message written to the log.
+    logged_status: String,
     /// Legacy docking layout. No longer drives the UI (the layout is fixed
     /// regions now), but kept so `ui_layout.msgpack` stays readable by older
     /// builds and older files keep loading their other settings.
@@ -124,6 +142,9 @@ struct Core {
     /// re-uploads the material map (roughness/metallic/emissive/ao) to the GPU
     /// texture separate from the albedo atlas.
     needs_material_upload: bool,
+    /// Where the pending full uploads were requested (see `request_upload!`).
+    texture_upload_from: Option<(&'static str, u32)>,
+    material_upload_from: Option<(&'static str, u32)>,
     /// Texels painted since the last material upload (x0, y0, x1, y1,
     /// inclusive). Painting only changes this rect of the material, height
     /// and extras maps, so it is uploaded alone; anything that sets
@@ -264,6 +285,8 @@ struct Core {
     layer_thumbs: thumbs::LayerThumbs,
     uv: uvfix::UvState,
     decals: decals::DecalState,
+    /// The open file dialog, if any (they don't block the frame loop).
+    dialogs: dialogs::Dialogs,
     /// Preset of the last texture-set export (transient).
     export_preset: crate::export::ExportPreset,
     /// Bucket-fill tolerance: the maximum normalized 0..1 RGBA distance a
@@ -399,8 +422,8 @@ fn ensure_paint_layer(core: &mut Core) {
     }
     core.stroke = None;
     core.stroke_2d = None;
-    core.needs_texture_upload = true;
-    core.needs_material_upload = true;
+    request_upload!(core, texture);
+    request_upload!(core, material);
     core.preview_gen += 1;
 }
 
@@ -2076,6 +2099,8 @@ impl PixForgeApp {
             icons: load_icons(&cc.egui_ctx),
             needs_texture_upload: false,
             needs_material_upload: false,
+            texture_upload_from: None,
+            material_upload_from: None,
             material_region: None,
             last_material_upload: std::time::Instant::now(),
             vp_scale: 1.0,
@@ -2101,6 +2126,7 @@ impl PixForgeApp {
             layer_thumbs: thumbs::LayerThumbs::default(),
             uv: uvfix::UvState::default(),
             decals: decals::DecalState::default(),
+            dialogs: dialogs::Dialogs::default(),
             fill_tolerance: 0.1,
             show_tool_strip: true,
             theme_pref: ThemePref::default(),
@@ -2209,9 +2235,11 @@ impl PixForgeApp {
         }
 
         install_fonts(&cc.egui_ctx);
+        core.dialogs.set_context(&cc.egui_ctx);
         apply_theme(&cc.egui_ctx, core.theme_pref);
 
         Self {
+            logged_status: String::new(),
             dock_state,
             core,
             perf: Default::default(),
@@ -2343,8 +2371,8 @@ impl PixForgeApp {
                 let li = mesh.active_layer;
                 mesh.layers[li].texture = img;
                 self.core.stroke = None;
-                self.core.needs_texture_upload = true;
-                self.core.needs_material_upload = true;
+                request_upload!(self.core, texture);
+                request_upload!(self.core, material);
                 self.core.preview_gen += 1;
                 self.core.status = format!("Imported image onto layer {}", li + 1);
             }
@@ -2660,14 +2688,22 @@ impl eframe::App for PixForgeApp {
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        self.poll_dialogs();
         if !self.perf.enabled() {
-            return self.frame_ui(ui, frame);
+            self.frame_ui(ui, frame);
+        } else {
+            let start = std::time::Instant::now();
+            self.frame_ui(ui, frame);
+            let busy = ui.input(|i| i.pointer.any_down());
+            let core = &self.core;
+            self.perf.frame(start, busy, || perf::describe(core));
         }
-        let start = std::time::Instant::now();
-        self.frame_ui(ui, frame);
-        let busy = ui.input(|i| i.pointer.any_down());
-        let core = &self.core;
-        self.perf.frame(start, busy, || perf::describe(core));
+        // Every status-bar message also goes to the log (RUST_LOG=info), so
+        // a log of a session tells what happened and what went wrong.
+        if self.core.status != self.logged_status {
+            log::info!("status: {}", self.core.status);
+            self.logged_status.clone_from(&self.core.status);
+        }
     }
 }
 
@@ -2888,22 +2924,22 @@ impl PixForgeApp {
 
     /// Open a model via a native file dialog (used by File menu + shortcut).
     fn prompt_open_model(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("3D models", &["gltf", "glb"])
-            .pick_file()
-        {
-            self.open_model(&path.to_string_lossy());
-        }
+        dialogs::ask(
+            &mut self.core,
+            rfd::AsyncFileDialog::new().add_filter("3D models", &["gltf", "glb"]),
+            dialogs::Ask::Open,
+            dialogs::Then::OpenModel,
+        );
     }
 
     /// Open a saved project via a native file dialog.
     fn prompt_open_project(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("PixForge project", &["pixforge"])
-            .pick_file()
-        {
-            let _ = self.open_project(&path.to_string_lossy());
-        }
+        dialogs::ask(
+            &mut self.core,
+            rfd::AsyncFileDialog::new().add_filter("PixForge project", &["pixforge"]),
+            dialogs::Ask::Open,
+            dialogs::Then::OpenProject,
+        );
     }
 
     /// Save the project (Save-As semantics via a native dialog).
@@ -2929,32 +2965,37 @@ impl PixForgeApp {
                 format!("{}.pixforge", sanitize_file_name(stem))
             })
             .unwrap_or_else(|| "untitled.pixforge".to_string());
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("PixForge project", &["pixforge"])
-            .set_file_name(&suggested)
-            .save_file()
-        {
-            self.save_project(&path.to_string_lossy());
-        }
+        dialogs::ask(
+            &mut self.core,
+            rfd::AsyncFileDialog::new()
+                .add_filter("PixForge project", &["pixforge"])
+                .set_file_name(&suggested),
+            dialogs::Ask::Save,
+            dialogs::Then::SaveProjectAs,
+        );
     }
 
     /// Load an environment map via a native file dialog.
     fn prompt_open_environment(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter(
+        dialogs::ask(
+            &mut self.core,
+            rfd::AsyncFileDialog::new().add_filter(
                 "Environment maps",
                 &["hdr", "png", "jpg", "jpeg", "bmp", "webp"],
-            )
-            .pick_file()
-        {
-            match crate::io::load_environment(&path.to_string_lossy()) {
-                Ok(env) => {
-                    self.core.renderer.set_environment(Some(env));
-                    self.core.env_path = Some(path.to_string_lossy().to_string());
-                    self.core.status = format!("Loaded environment from {}", path.display());
-                }
-                Err(e) => self.core.status = format!("Environment load failed: {e}"),
+            ),
+            dialogs::Ask::Open,
+            dialogs::Then::OpenEnvironment,
+        );
+    }
+
+    fn finish_open_environment(&mut self, path: &std::path::Path) {
+        match crate::io::load_environment(&path.to_string_lossy()) {
+            Ok(env) => {
+                self.core.renderer.set_environment(Some(env));
+                self.core.env_path = Some(path.to_string_lossy().to_string());
+                self.core.status = format!("Loaded environment from {}", path.display());
             }
+            Err(e) => self.core.status = format!("Environment load failed: {e}"),
         }
     }
 
@@ -3415,8 +3456,8 @@ fn restore_snapshot(core: &mut Core, snap: LayerStackSnapshot) {
     }
     core.stroke = None;
     core.stroke_2d = None;
-    core.needs_texture_upload = true;
-    core.needs_material_upload = true;
+    request_upload!(core, texture);
+    request_upload!(core, material);
     core.preview_gen += 1;
 }
 
@@ -3516,8 +3557,8 @@ fn apply_smart_material(core: &mut Core) {
     core.renaming = None;
     core.stroke = None;
     core.stroke_2d = None;
-    core.needs_texture_upload = true;
-    core.needs_material_upload = true;
+    request_upload!(core, texture);
+    request_upload!(core, material);
     core.preview_gen += 1;
     core.status = format!("Applied {} ({n} layers)", draft.name);
 }
@@ -3912,8 +3953,8 @@ fn finish_texture_change(core: &mut Core, status: String) {
     core.stroke = None;
     core.stroke_2d = None;
     core.canvas2d.refit();
-    core.needs_texture_upload = true;
-    core.needs_material_upload = true;
+    request_upload!(core, texture);
+    request_upload!(core, material);
     core.preview_gen += 1;
     core.status = status;
 }
@@ -3961,13 +4002,13 @@ fn flush_paint_edit(core: &mut Core) {
             });
         } else {
             core.preview_patch = None;
-            core.needs_texture_upload = true;
-            core.needs_material_upload = true;
+            request_upload!(core, texture);
+            request_upload!(core, material);
         }
     } else {
         core.preview_patch = None;
-        core.needs_texture_upload = true;
-        core.needs_material_upload = true;
+        request_upload!(core, texture);
+        request_upload!(core, material);
     }
     core.preview_gen += 1;
 }
@@ -4579,10 +4620,8 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
             if paint_mask {
                 core.brush.color = brush_color;
             }
-            if let Some(c) = picked {
-                core.brush.color = c;
-                core.active_tool = 0;
-                core.status = format!("Picked rgb({}, {}, {}) — back to Brush", c[0], c[1], c[2]);
+            if let Some(texel) = picked {
+                apply_pick(core, texel);
             }
             if painted {
                 // Paint/erase/fill only touch a bounded texel rect on the active
@@ -4605,6 +4644,9 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
     // Push any freshly painted texels to the GPU before the render below: the
     // layers are flattened on the CPU, so upload is the composited atlas.
     if core.needs_texture_upload {
+        if let Some((file, line)) = core.texture_upload_from.take() {
+            log::info!("full colour upload, requested at {file}:{line}");
+        }
         perf::section("3D: full colour upload", || {
             if let (Some(tex), renderer) = (
                 core.mesh.as_ref().and_then(|m| m.flattened_atlas()),
@@ -4639,7 +4681,7 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
                 })
             });
             if !done {
-                core.needs_material_upload = true;
+                request_upload!(core, material);
             }
             core.material_region = None;
         }
@@ -4655,6 +4697,9 @@ fn viewport_ui(ui: &mut Ui, core: &mut Core) {
         };
         if due {
             core.material_region = None;
+            if let Some((file, line)) = core.material_upload_from.take() {
+                log::info!("full maps upload, requested at {file}:{line}");
+            }
             let _t = perf::Timer::new("3D: full maps upload");
             let material_map = core
                 .mesh
@@ -5544,31 +5589,35 @@ fn draw_brush_menu(ui: &mut Ui, core: &mut Core) {
 }
 
 /// File-picker button "Load brush PNG…": promotes the brush to a sprite stamp
-/// and loads the chosen image. Returns `true` when a sprite was actually loaded
-/// (callers close their floating menu on success). Shared by the RMB brush menu
-/// and the Brushes panel, so both accept image brushes the same way.
+/// and loads the chosen image once it closes. Returns `true` when the dialog
+/// was opened (callers close their floating menu). Shared by the RMB brush
+/// menu and the Brushes panel, so both accept image brushes the same way.
 fn load_brush_png_button(ui: &mut Ui, core: &mut Core) -> bool {
-    let mut loaded = false;
+    let mut asked = false;
     ui.horizontal(|ui| {
         if ui.button("Load brush PNG…").clicked() {
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("PNG", &["png"])
-                .pick_file()
-            {
-                let path_str = path.to_string_lossy().into_owned();
-                match crate::io::brush_sprite(&path_str) {
-                    Ok(sprite) => {
-                        core.brush.kind = crate::brush::FootprintKind::Sprite;
-                        core.brush.sprite = Some(sprite);
-                        core.status = format!("Loaded brush sprite: {path_str}");
-                        loaded = true;
-                    }
-                    Err(e) => core.status = format!("Brush load failed: {e}"),
-                }
-            }
+            dialogs::ask(
+                core,
+                rfd::AsyncFileDialog::new().add_filter("PNG", &["png"]),
+                dialogs::Ask::Open,
+                dialogs::Then::BrushSprite,
+            );
+            asked = true;
         }
     });
-    loaded
+    asked
+}
+
+/// Makes the PNG at `path` the brush tip.
+fn load_brush_sprite(core: &mut Core, path: &str) {
+    match crate::io::brush_sprite(path) {
+        Ok(sprite) => {
+            core.brush.kind = crate::brush::FootprintKind::Sprite;
+            core.brush.sprite = Some(sprite);
+            core.status = format!("Loaded brush sprite: {path}");
+        }
+        Err(e) => core.status = format!("Brush load failed: {e}"),
+    }
 }
 
 /// Draws the pipette icon (lucide, ISC) at the cursor as the Pick-mode
@@ -5954,6 +6003,20 @@ fn brush_thumb_image(sprite: &crate::io::TextureData) -> ColorImage {
         })
         .collect();
     ColorImage::new([sprite.width as usize, sprite.height as usize], pixels)
+}
+
+/// Takes a picked texel as the brush colour and switches back to the Brush
+/// (the same in the 3D view and the 2D canvas). An empty texel picks
+/// nothing: the brush keeps its colour and the Pick tool stays on.
+fn apply_pick(core: &mut Core, texel: [u8; 4]) {
+    match crate::paint::picked_brush_color(texel) {
+        Some(c) => {
+            core.brush.color = c;
+            core.active_tool = 0;
+            core.status = format!("Picked rgb({}, {}, {}) — back to Brush", c[0], c[1], c[2]);
+        }
+        None => core.status = "Nothing to pick there: that spot is empty".to_string(),
+    }
 }
 
 /// Where the brush library lives: `$PIXFORGE_BRUSHES` if set, else a
@@ -6552,8 +6615,8 @@ fn layers_ui(ui: &mut Ui, core: &mut Core) {
     }
 
     if needs_refresh {
-        core.needs_texture_upload = true;
-        core.needs_material_upload = true;
+        request_upload!(core, texture);
+        request_upload!(core, material);
         core.preview_gen += 1;
         ui.ctx().request_repaint();
     }

@@ -270,8 +270,8 @@ fn relay_material_pattern(core: &mut Core) {
     );
     mat.rebake(mesh, &mut layer, scale);
     mesh.layers[active] = layer;
-    core.needs_texture_upload = true;
-    core.needs_material_upload = true;
+    request_upload!(core, texture);
+    request_upload!(core, material);
     core.preview_gen += 1;
     core.status = format!("{} pattern size {:.2}", mat.name, scale);
 }
@@ -614,8 +614,8 @@ pub(super) fn layer_props_ui(ui: &mut Ui, core: &mut Core) {
         });
     });
     if refresh {
-        core.needs_texture_upload = true;
-        core.needs_material_upload = true;
+        request_upload!(core, texture);
+        request_upload!(core, material);
         core.preview_gen += 1;
         ui.ctx().request_repaint();
     }
@@ -742,8 +742,8 @@ pub(super) fn apply_mask_op(core: &mut Core, op: MaskOp) {
     };
     core.stroke = None;
     core.stroke_2d = None;
-    core.needs_texture_upload = true;
-    core.needs_material_upload = true;
+    request_upload!(core, texture);
+    request_upload!(core, material);
     core.preview_gen += 1;
 }
 
@@ -1021,7 +1021,7 @@ fn material_ui(ui: &mut Ui, core: &mut Core) {
         l.clearcoat_roughness = s.7;
         l.specular_ior = s.8;
         l.emissive_color = s.9;
-        core.needs_material_upload = true;
+        request_upload!(core, material);
     }
 }
 
@@ -1314,40 +1314,24 @@ fn palette_menu(ui: &mut Ui, core: &mut Core, selected: &mut usize, dirty: &mut 
     }
     if ui.button("Import… (.gpl .pal .txt)").clicked() {
         ui.close();
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Palettes", &["gpl", "pal", "txt"])
-            .pick_file()
-        {
-            match std::fs::read(&path) {
-                Ok(bytes) => {
-                    let stem = path
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_else(|| "Imported".to_string());
-                    let p = crate::palette::parse_palette(&bytes, &stem);
-                    core.status = format!("Imported “{}” — {} colors", p.name, p.colors.len());
-                    record_palette(core);
-                    core.palettes.push(p);
-                    *selected = core.palettes.len() - 1;
-                    *dirty = true;
-                }
-                Err(e) => core.status = format!("Import failed: {e}"),
-            }
-        }
+        super::dialogs::ask(
+            core,
+            rfd::AsyncFileDialog::new().add_filter("Palettes", &["gpl", "pal", "txt"]),
+            super::dialogs::Ask::Open,
+            super::dialogs::Then::ImportPalette,
+        );
     }
     if ui.button("Export as .gpl…").clicked() {
         ui.close();
         let name = core.palettes[*selected].name.clone();
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("GIMP palette", &["gpl"])
-            .set_file_name(sanitize_file_name(&name) + ".gpl")
-            .save_file()
-        {
-            match std::fs::write(&path, core.palettes[*selected].to_gpl().as_bytes()) {
-                Ok(()) => core.status = format!("Exported “{name}”"),
-                Err(e) => core.status = format!("Export failed: {e}"),
-            }
-        }
+        super::dialogs::ask(
+            core,
+            rfd::AsyncFileDialog::new()
+                .add_filter("GIMP palette", &["gpl"])
+                .set_file_name(sanitize_file_name(&name) + ".gpl"),
+            super::dialogs::Ask::Save,
+            super::dialogs::Then::ExportPalette(*selected),
+        );
     }
     if ui
         .button("Restore stock palettes")
@@ -1406,6 +1390,37 @@ fn palette_menu(ui: &mut Ui, core: &mut Core, selected: &mut usize, dirty: &mut 
             core.palette_confirm = Some((PALETTE_CONFIRM_DELETE, std::time::Instant::now()));
         }
     }
+}
+
+/// Adds the palette file at `path` to the library and selects it.
+pub(super) fn import_palette(core: &mut Core, path: &std::path::Path) {
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            let stem = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "Imported".to_string());
+            let p = crate::palette::parse_palette(&bytes, &stem);
+            core.status = format!("Imported “{}” — {} colors", p.name, p.colors.len());
+            record_palette(core);
+            core.palettes.push(p);
+            core.active_palette = core.palettes.len() - 1;
+            save_palettes(&core.palettes);
+        }
+        Err(e) => core.status = format!("Import failed: {e}"),
+    }
+}
+
+/// Writes palette `index` to `path` as a GIMP palette.
+pub(super) fn export_palette(core: &mut Core, index: usize, path: &std::path::Path) {
+    let Some(p) = core.palettes.get(index) else {
+        return;
+    };
+    let name = p.name.clone();
+    core.status = match std::fs::write(path, p.to_gpl().as_bytes()) {
+        Ok(()) => format!("Exported “{name}”"),
+        Err(e) => format!("Export failed: {e}"),
+    };
 }
 
 /// Opens a folder in the OS file manager (best effort; failures are ignored).

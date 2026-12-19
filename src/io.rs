@@ -417,13 +417,22 @@ pub(crate) fn f32_to_f16(v: f32) -> u16 {
     }
 }
 
+/// Opens an image file, telling its format by its contents rather than its
+/// extension: a JPEG or WebP saved under a `.png` name (common with images
+/// from the web) still opens.
+pub fn open_image(path: impl AsRef<std::path::Path>) -> image::ImageResult<image::DynamicImage> {
+    image::ImageReader::open(path)?
+        .with_guessed_format()?
+        .decode()
+}
+
 /// Loads an equirectangular environment map in any decodable image format
 /// (Radiance .hdr, png, jpg, webp, …), peak-normalizing it so the visual
 /// range matches the analytic sky (the environment-intensity slider still
 /// scales it), and pre-builds the box-filtered mip chain for rough
 /// reflections.
 pub fn load_environment(path: &str) -> Result<EnvironmentMips, Box<dyn std::error::Error>> {
-    let img = image::ImageReader::open(path)?.decode()?.to_rgb32f();
+    let img = open_image(path)?.to_rgb32f();
     let (w, h) = img.dimensions();
     let raw = img.as_raw();
     if w == 0 || h == 0 || raw.len() < (w * h * 3) as usize {
@@ -508,7 +517,7 @@ pub fn load_image_into_atlas(
     w: u32,
     h: u32,
 ) -> Result<TextureData, Box<dyn std::error::Error>> {
-    let img = image::ImageReader::open(path)?.decode()?.to_rgba8();
+    let img = open_image(path)?.to_rgba8();
     let (iw, ih) = img.dimensions();
     let mut out = TextureData {
         width: w,
@@ -536,7 +545,7 @@ pub fn load_image_into_atlas(
 /// Returns a `TextureData` whose RGBA is white with the computed coverage in
 /// the alpha channel.
 pub fn brush_sprite(path: &str) -> Result<TextureData, Box<dyn std::error::Error>> {
-    let img = image::ImageReader::open(path)?.decode()?.to_rgba8();
+    let img = open_image(path)?.to_rgba8();
     let (w, h) = img.dimensions();
     let raw = img.as_raw();
     let has_alpha = raw.iter().skip(3).step_by(4).any(|&a| a < 255);
@@ -2435,6 +2444,20 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn images_open_by_content_not_extension() {
+        let dir = std::env::temp_dir().join(format!("pixforge-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("actually_a_jpeg.png");
+        image::RgbImage::from_pixel(4, 3, image::Rgb([200, 30, 30]))
+            .save_with_format(&path, image::ImageFormat::Jpeg)
+            .unwrap();
+        assert!(image::open(&path).is_err(), "the extension alone misleads");
+        let img = open_image(&path).unwrap();
+        assert_eq!((img.width(), img.height()), (4, 3));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use std::fs::File;
     use std::io::Write;
 

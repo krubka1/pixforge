@@ -3217,17 +3217,27 @@ pub fn fill_region_uv(
 
 /// Reads the texel color at a hit's UV position.
 pub fn pick_color(tex: &TextureData, hit: &Hit) -> [u8; 4] {
+    pick_color_uv(tex, hit.uv)
+}
+
+/// Reads the texel color at `uv` (the texel the point lies in).
+pub fn pick_color_uv(tex: &TextureData, uv: (f32, f32)) -> [u8; 4] {
     if tex.rgba.len() < 4 {
         return [0; 4];
     }
-    let (x, y) = texel_from_uv(hit.uv, tex.width, tex.height);
+    let (x, y) = texel_from_uv(uv, tex.width, tex.height);
     let i = (y * tex.width + x) as usize * 4;
-    [
-        tex.rgba[i],
-        tex.rgba[i + 1],
-        tex.rgba[i + 2],
-        tex.rgba[i + 3],
-    ]
+    match tex.rgba.get(i..i + 4) {
+        Some(p) => [p[0], p[1], p[2], p[3]],
+        None => [0; 4],
+    }
+}
+
+/// The brush colour a picked texel gives: its colour, opaque (the brush's
+/// strength is a separate setting), or `None` on an empty texel, where
+/// picking would leave an invisible brush.
+pub fn picked_brush_color(texel: [u8; 4]) -> Option<[u8; 4]> {
+    (texel[3] > 0).then_some([texel[0], texel[1], texel[2], 255])
 }
 
 // ---------------------------------------------------------------------------
@@ -4432,6 +4442,25 @@ fn union(parent: &mut [usize], a: usize, b: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picking_takes_the_texel_under_the_point_opaque() {
+        // 2×1 texture: a red texel and an empty one.
+        let tex = TextureData {
+            width: 2,
+            height: 1,
+            rgba: vec![200, 10, 10, 128, 0, 0, 0, 0],
+        };
+        // 0.49 is still in the first texel (rounding would pick the second).
+        assert_eq!(pick_color_uv(&tex, (0.49, 0.5)), [200, 10, 10, 128]);
+        assert_eq!(pick_color_uv(&tex, (0.51, 0.5)), [0, 0, 0, 0]);
+        assert_eq!(pick_color_uv(&tex, (1.0, 1.0)), [0, 0, 0, 0], "edge clamps");
+        assert_eq!(
+            picked_brush_color([200, 10, 10, 128]),
+            Some([200, 10, 10, 255])
+        );
+        assert_eq!(picked_brush_color([0, 0, 0, 0]), None);
+    }
     use crate::io::Layer;
 
     fn solid_texture(w: u32, h: u32, color: [u8; 4]) -> TextureData {

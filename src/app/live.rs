@@ -286,8 +286,8 @@ fn adopt(core: &mut Core, object: String, mut mesh: MeshData) {
     core.mesh = Some(mesh);
     core.needs_fit = true;
     core.canvas2d.refit();
-    core.needs_texture_upload = true;
-    core.needs_material_upload = true;
+    request_upload!(core, texture);
+    request_upload!(core, material);
     core.preview_gen += 1;
     core.stroke = None;
     core.stroke_2d = None;
@@ -326,7 +326,7 @@ fn update_geometry(core: &mut Core, geom: MeshData) {
     core.bounds_radius = mesh_bounds_radius(mesh, core.center);
     core.smart.invalidate();
     core.hover_unwrap = None;
-    core.needs_material_upload = true;
+    request_upload!(core, material);
     let tris = mesh.indices.len() / 3;
     super::decals::rerender_all(core);
     core.status = format!(
@@ -512,14 +512,19 @@ fn outdated_addon_message(client: &str) -> Option<String> {
 }
 
 fn save_addon(core: &mut Core) {
-    let Some(path) = rfd::FileDialog::new()
-        .add_filter("Blender add-on", &["py"])
-        .set_file_name("pixforge_livelink.py")
-        .save_file()
-    else {
-        return;
-    };
-    core.status = match std::fs::write(&path, ADDON_SOURCE) {
+    super::dialogs::ask(
+        core,
+        rfd::AsyncFileDialog::new()
+            .add_filter("Blender add-on", &["py"])
+            .set_file_name("pixforge_livelink.py"),
+        super::dialogs::Ask::Save,
+        super::dialogs::Then::SaveAddon,
+    );
+}
+
+/// Writes the bundled add-on to `path`.
+pub(super) fn save_addon_to(core: &mut Core, path: &std::path::Path) {
+    core.status = match std::fs::write(path, ADDON_SOURCE) {
         Ok(()) => format!(
             "Saved the add-on to {} — install it in Blender's Add-ons preferences",
             path.display()

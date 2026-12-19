@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::io::TextureData;
+use glam::Vec2;
 
 /// Category label used for the brushes shipped with PixForge.
 pub const BUILTIN_CATEGORY: &str = "Built-in";
@@ -273,7 +274,14 @@ fn builtin_entries() -> Vec<BrushEntry> {
 /// as a pattern along the stroke.
 fn tip_generators() -> Vec<(&'static str, BrushKind, TextureGen)> {
     vec![
-        ("Chalk", BrushKind::Stamp, chalk_sprite as TextureGen),
+        ("Star", BrushKind::Stamp, star_sprite as TextureGen),
+        ("Heart", BrushKind::Stamp, heart_sprite),
+        ("Triangle", BrushKind::Stamp, triangle_sprite),
+        ("Hexagon", BrushKind::Stamp, hexagon_sprite),
+        ("Moon", BrushKind::Stamp, moon_sprite),
+        ("Sparkle", BrushKind::Stamp, sparkle_sprite),
+        ("Cross", BrushKind::Stamp, cross_sprite),
+        ("Chalk", BrushKind::Stamp, chalk_sprite),
         ("Splotch", BrushKind::Stamp, splotch_sprite),
         ("Splatter", BrushKind::Stamp, splatter_sprite),
         ("Stipple", BrushKind::Stamp, stipple_sprite),
@@ -400,6 +408,136 @@ fn shape_sprite(shape: crate::paint::BrushShape) -> TextureData {
             BrushShape::Diamond => nx.abs() + ny.abs(),
         };
         edge(d, 0.92, 0.14)
+    })
+}
+
+// --- Shape stamps --------------------------------------------------------
+//
+// Hard-edged shapes drawn from a signed distance (negative inside, in the
+// centred -1..1 frame, y down), antialiased over one texel so the edge is
+// crisp at any stamp size.
+
+/// Coverage of a shape at signed distance `d`, for a sprite `size` wide.
+fn sdf_cover(d: f32, size: u32) -> f32 {
+    let texel = 2.0 / size.max(1) as f32;
+    (0.5 - d / texel).clamp(0.0, 1.0)
+}
+
+/// Signed distance from `p` to the polygon `v` (negative inside).
+fn polygon_sdf(p: Vec2, v: &[Vec2]) -> f32 {
+    let mut d = (p - v[0]).length_squared();
+    let mut s = 1.0;
+    let mut j = v.len() - 1;
+    for i in 0..v.len() {
+        let e = v[j] - v[i];
+        let w = p - v[i];
+        let b = w - e * (w.dot(e) / e.dot(e)).clamp(0.0, 1.0);
+        d = d.min(b.length_squared());
+        let c = [p.y >= v[i].y, p.y < v[j].y, e.x * w.y > e.y * w.x];
+        if c.iter().all(|&x| x) || c.iter().all(|&x| !x) {
+            s = -s;
+        }
+        j = i;
+    }
+    s * d.sqrt()
+}
+
+/// A star with `points` tips, outer radius `outer`, inner radius `inner`,
+/// one tip pointing up.
+fn star_points(points: usize, outer: f32, inner: f32) -> Vec<Vec2> {
+    (0..points * 2)
+        .map(|i| {
+            let a = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / points as f32;
+            let r = if i % 2 == 0 { outer } else { inner };
+            Vec2::new(a.cos(), a.sin()) * r
+        })
+        .collect()
+}
+
+fn polygon_sprite(size: u32, v: &[Vec2]) -> TextureData {
+    make_sprite(size, size, |x, y| {
+        let (nx, ny) = centered(x, y, size);
+        sdf_cover(polygon_sdf(Vec2::new(nx, ny), v), size)
+    })
+}
+
+fn star_sprite(size: u32, _seed: u32) -> TextureData {
+    // Nudged down so the star sits visually centred.
+    let v: Vec<Vec2> = star_points(5, 0.98, 0.4)
+        .into_iter()
+        .map(|p| p + Vec2::new(0.0, 0.06))
+        .collect();
+    polygon_sprite(size, &v)
+}
+
+fn sparkle_sprite(size: u32, _seed: u32) -> TextureData {
+    polygon_sprite(size, &star_points(4, 0.96, 0.24))
+}
+
+fn triangle_sprite(size: u32, _seed: u32) -> TextureData {
+    let v: Vec<Vec2> = star_points(3, 0.98, 0.0)
+        .into_iter()
+        .step_by(2)
+        .map(|p| p + Vec2::new(0.0, 0.2))
+        .collect();
+    polygon_sprite(size, &v)
+}
+
+fn hexagon_sprite(size: u32, _seed: u32) -> TextureData {
+    let v: Vec<Vec2> = (0..6)
+        .map(|i| {
+            let a = i as f32 * std::f32::consts::FRAC_PI_3;
+            Vec2::new(a.cos(), a.sin()) * 0.95
+        })
+        .collect();
+    polygon_sprite(size, &v)
+}
+
+fn cross_sprite(size: u32, _seed: u32) -> TextureData {
+    let (a, w) = (0.92, 0.3);
+    let v = [
+        (-w, -a),
+        (w, -a),
+        (w, -w),
+        (a, -w),
+        (a, w),
+        (w, w),
+        (w, a),
+        (-w, a),
+        (-w, w),
+        (-a, w),
+        (-a, -w),
+        (-w, -w),
+    ]
+    .map(|(x, y)| Vec2::new(x, y));
+    polygon_sprite(size, &v)
+}
+
+fn heart_sprite(size: u32, _seed: u32) -> TextureData {
+    // Inigo Quilez's heart distance (y up, spanning about x -0.6..0.6 and
+    // y 0..1.1), scaled to fill the stamp.
+    const K: f32 = 0.62;
+    make_sprite(size, size, |x, y| {
+        let (nx, ny) = centered(x, y, size);
+        let p = Vec2::new((nx * K).abs(), -ny * K + 0.55);
+        let d = if p.y + p.x > 1.0 {
+            (p - Vec2::new(0.25, 0.75)).length() - std::f32::consts::SQRT_2 / 4.0
+        } else {
+            let a = (p - Vec2::new(0.0, 1.0)).length_squared();
+            let b = (p - Vec2::splat(0.5 * (p.x + p.y).max(0.0))).length_squared();
+            a.min(b).sqrt() * (p.x - p.y).signum()
+        };
+        sdf_cover(d / K, size)
+    })
+}
+
+fn moon_sprite(size: u32, _seed: u32) -> TextureData {
+    make_sprite(size, size, |x, y| {
+        let (nx, ny) = centered(x, y, size);
+        let p = Vec2::new(nx, ny);
+        let outer = p.length() - 0.92;
+        let bite = (p - Vec2::new(0.42, -0.22)).length() - 0.74;
+        sdf_cover(outer.max(-bite), size)
     })
 }
 
@@ -1430,12 +1568,52 @@ mod tests {
     }
 
     #[test]
+    fn shape_stamps_are_crisp_and_shaped() {
+        let px = |t: &TextureData, x: u32, y: u32| t.rgba[((y * t.width + x) * 4 + 3) as usize];
+        let size = 128;
+        for (name, _, gen_fn) in tip_generators().into_iter().take(7) {
+            let t = gen_fn(size, 0);
+            let alphas: Vec<u8> = t.rgba.chunks_exact(4).map(|p| p[3]).collect();
+            let solid = alphas.iter().filter(|&&a| a == 255).count();
+            let empty = alphas.iter().filter(|&&a| a == 0).count();
+            let edge = alphas.len() - solid - empty;
+            assert!(solid > alphas.len() / 8, "{name}: has a body ({solid})");
+            assert!(
+                empty > alphas.len() / 8,
+                "{name}: has empty space ({empty})"
+            );
+            assert!(
+                edge < alphas.len() / 12,
+                "{name}: the edge is crisp ({edge})"
+            );
+        }
+        let star = star_sprite(size, 0);
+        assert_eq!(px(&star, 64, 70), 255, "star centre");
+        assert_eq!(px(&star, 64, 14), 255, "top tip");
+        assert_eq!(px(&star, 20, 20), 0, "between tips");
+        let heart = heart_sprite(size, 0);
+        assert_eq!(px(&heart, 64, 64), 255, "heart centre");
+        assert_eq!(px(&heart, 64, 10), 0, "the dip between the lobes");
+        assert_eq!(px(&heart, 64, 122), 0, "below the point");
+        let moon = moon_sprite(size, 0);
+        assert_eq!(px(&moon, 16, 64), 255, "moon's lit side");
+        assert_eq!(px(&moon, 90, 50), 0, "the bite");
+    }
+
+    #[test]
     fn builtin_brushes_are_tips_not_materials() {
         // Materials (wood, rust, fabrics) are painted from the material
         // library; the brush list only holds tips.
         let lib = BrushLibrary::new(std::env::temp_dir().join("pixforge_no_such_brushes"));
         for tip in [
             "Round",
+            "Star",
+            "Heart",
+            "Triangle",
+            "Hexagon",
+            "Moon",
+            "Sparkle",
+            "Cross",
             "Chalk",
             "Splotch",
             "Splatter",
