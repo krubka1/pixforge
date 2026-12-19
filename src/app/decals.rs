@@ -290,19 +290,19 @@ pub(super) fn prompt_new_decal(core: &mut Core) {
         core.status = "Load a model before adding a decal".to_string();
         return;
     }
-    let Some(path) = rfd::FileDialog::new()
-        .set_title("Image for the decal")
-        .add_filter("Images", &IMAGE_EXTS)
-        .pick_file()
-    else {
-        return;
-    };
-    add_from_path(core, &path, None);
+    super::dialogs::ask(
+        core,
+        rfd::AsyncFileDialog::new()
+            .set_title("Image for the decal")
+            .add_filter("Images", &IMAGE_EXTS),
+        super::dialogs::Ask::Open,
+        super::dialogs::Then::NewDecal,
+    );
 }
 
 /// Loads `path` as a new sticker layer (at `spot`, or the middle of the
 /// view) and remembers it in the recent list.
-fn add_from_path(
+pub(super) fn add_from_path(
     core: &mut Core,
     path: &std::path::Path,
     spot: Option<(glam::Vec3, glam::Vec3, glam::Vec3)>,
@@ -901,23 +901,13 @@ pub(super) fn panel_ui(ui: &mut Ui, core: &mut Core) {
             render_active(core, true);
         }
         if ui_kit::button(ui, "Replace Image…", ui_kit::Btn::Normal).clicked() {
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Images", &["png", "jpg", "jpeg", "bmp", "webp", "tga"])
-                .pick_file()
-            {
-                match load_decal_image(&path) {
-                    Ok(img) => {
-                        if let Some(mesh) = core.mesh.as_ref() {
-                            core.history.record(snapshot_of(mesh));
-                        }
-                        if let Some(slot) = active_decal_mut(core) {
-                            slot.image = Arc::new(img);
-                        }
-                        render_active(core, true);
-                    }
-                    Err(e) => core.status = format!("Couldn't open the image: {e}"),
-                }
-            }
+            super::dialogs::ask(
+                core,
+                rfd::AsyncFileDialog::new()
+                    .add_filter("Images", &["png", "jpg", "jpeg", "bmp", "webp", "tga"]),
+                super::dialogs::Ask::Open,
+                super::dialogs::Then::ReplaceDecalImage,
+            );
         }
         if ui_kit::button(ui, "Apply", ui_kit::Btn::Accent)
             .on_hover_text(
@@ -957,6 +947,22 @@ pub(super) fn tick(ctx: &egui::Context, core: &mut Core) {
         && !ctx.input(|i| i.pointer.primary_down())
     {
         render_active(core, true);
+    }
+}
+
+/// Swaps the active decal's image for the one at `path` (undoable).
+pub(super) fn replace_image(core: &mut Core, path: &std::path::Path) {
+    match load_decal_image(path) {
+        Ok(img) => {
+            if let Some(mesh) = core.mesh.as_ref() {
+                core.history.record(snapshot_of(mesh));
+            }
+            if let Some(slot) = active_decal_mut(core) {
+                slot.image = Arc::new(img);
+            }
+            render_active(core, true);
+        }
+        Err(e) => core.status = format!("Couldn't open the image: {e}"),
     }
 }
 

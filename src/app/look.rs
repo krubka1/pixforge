@@ -248,9 +248,15 @@ pub(super) fn look_tab_ui(ui: &mut Ui, core: &mut Core) {
                             )
                             .clicked()
                         {
-                            if let Some(m) = load_pattern(core) {
-                                s.custom_dither = Some(m);
-                            }
+                            super::dialogs::ask(
+                                core,
+                                rfd::AsyncFileDialog::new().add_filter(
+                                    "Image",
+                                    &["png", "jpg", "jpeg", "bmp", "tga", "webp"],
+                                ),
+                                super::dialogs::Ask::Open,
+                                super::dialogs::Then::DitherPattern,
+                            );
                         }
                     });
                 }
@@ -370,11 +376,17 @@ fn dither_name(d: Dither) -> &'static str {
     }
 }
 
-fn load_pattern(core: &mut Core) -> Option<crate::pixel::ThresholdMap> {
-    let path = rfd::FileDialog::new()
-        .add_filter("Image", &["png", "jpg", "jpeg", "bmp", "tga", "webp"])
-        .pick_file()?;
-    let img = match image::open(&path) {
+/// Makes the image at `path` the look's custom dither pattern.
+pub(super) fn load_pattern(core: &mut Core, path: &std::path::Path) {
+    if let Some(map) = read_pattern(core, path) {
+        let mut s = settings_of(core);
+        s.custom_dither = Some(map);
+        set_look(core, s);
+    }
+}
+
+fn read_pattern(core: &mut Core, path: &std::path::Path) -> Option<crate::pixel::ThresholdMap> {
+    let img = match image::open(path) {
         Ok(img) => img.to_rgba8(),
         Err(e) => {
             core.status = format!("Could not open the pattern: {e}");

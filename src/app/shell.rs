@@ -452,41 +452,48 @@ impl PixForgeApp {
     }
 
     fn prompt_import_image(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Images", &["png", "jpg", "jpeg", "bmp", "webp"])
-            .pick_file()
-        {
-            self.import_image_to_layer(&path.to_string_lossy());
-        }
+        super::dialogs::ask(
+            &mut self.core,
+            rfd::AsyncFileDialog::new()
+                .add_filter("Images", &["png", "jpg", "jpeg", "bmp", "webp"]),
+            super::dialogs::Ask::Open,
+            super::dialogs::Then::ImportImage,
+        );
     }
 
     fn prompt_export_glb(&mut self) {
         let name = suggested_name(&self.core, "glb");
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("glTF binary", &["glb"])
-            .set_file_name(&name)
-            .save_file()
-        {
-            self.export_glb(&path.to_string_lossy());
-        }
+        super::dialogs::ask(
+            &mut self.core,
+            rfd::AsyncFileDialog::new()
+                .add_filter("glTF binary", &["glb"])
+                .set_file_name(&name),
+            super::dialogs::Ask::Save,
+            super::dialogs::Then::ExportGlb,
+        );
     }
 
     /// Picks a folder and writes the layer stack there as `preset`'s maps.
     fn prompt_export_textures(&mut self, preset: crate::export::ExportPreset) {
         self.core.export_preset = preset;
-        let Some(dir) = rfd::FileDialog::new()
-            .set_title(format!("Export {} textures to…", preset.name()))
-            .pick_folder()
-        else {
-            return;
-        };
+        super::dialogs::ask(
+            &mut self.core,
+            rfd::AsyncFileDialog::new().set_title(format!("Export {} textures to…", preset.name())),
+            super::dialogs::Ask::Folder,
+            super::dialogs::Then::ExportTextures,
+        );
+    }
+
+    /// Writes the layer stack into `dir` as the export preset's maps.
+    pub(super) fn finish_export_textures(&mut self, dir: &std::path::Path) {
+        let preset = self.core.export_preset;
         let stem = suggested_name(&self.core, "png");
         let stem = stem.strip_suffix(".png").unwrap_or(&stem);
         let Some(mesh) = self.core.mesh.as_ref() else {
             self.core.status = "Nothing to export — no model loaded".to_string();
             return;
         };
-        self.core.status = match crate::export::export_texture_set(&dir, stem, mesh, preset) {
+        self.core.status = match crate::export::export_texture_set(dir, stem, mesh, preset) {
             Ok(files) => format!(
                 "Exported {} {} maps to {}",
                 files.len(),
@@ -499,13 +506,14 @@ impl PixForgeApp {
 
     fn prompt_export_albedo(&mut self) {
         let name = suggested_name(&self.core, "png");
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("PNG image", &["png"])
-            .set_file_name(&name)
-            .save_file()
-        {
-            self.export_albedo(&path.to_string_lossy());
-        }
+        super::dialogs::ask(
+            &mut self.core,
+            rfd::AsyncFileDialog::new()
+                .add_filter("PNG image", &["png"])
+                .set_file_name(&name),
+            super::dialogs::Ask::Save,
+            super::dialogs::Then::ExportAlbedo,
+        );
     }
 }
 

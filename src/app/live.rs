@@ -512,14 +512,19 @@ fn outdated_addon_message(client: &str) -> Option<String> {
 }
 
 fn save_addon(core: &mut Core) {
-    let Some(path) = rfd::FileDialog::new()
-        .add_filter("Blender add-on", &["py"])
-        .set_file_name("pixforge_livelink.py")
-        .save_file()
-    else {
-        return;
-    };
-    core.status = match std::fs::write(&path, ADDON_SOURCE) {
+    super::dialogs::ask(
+        core,
+        rfd::AsyncFileDialog::new()
+            .add_filter("Blender add-on", &["py"])
+            .set_file_name("pixforge_livelink.py"),
+        super::dialogs::Ask::Save,
+        super::dialogs::Then::SaveAddon,
+    );
+}
+
+/// Writes the bundled add-on to `path`.
+pub(super) fn save_addon_to(core: &mut Core, path: &std::path::Path) {
+    core.status = match std::fs::write(path, ADDON_SOURCE) {
         Ok(()) => format!(
             "Saved the add-on to {} — install it in Blender's Add-ons preferences",
             path.display()

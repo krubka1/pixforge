@@ -7,6 +7,7 @@ use egui_dock::{DockState, NodeIndex};
 mod canvas2d;
 use canvas2d::Canvas2D;
 mod decals;
+mod dialogs;
 mod live;
 mod look;
 mod panels;
@@ -264,6 +265,8 @@ struct Core {
     layer_thumbs: thumbs::LayerThumbs,
     uv: uvfix::UvState,
     decals: decals::DecalState,
+    /// The open file dialog, if any (they don't block the frame loop).
+    dialogs: dialogs::Dialogs,
     /// Preset of the last texture-set export (transient).
     export_preset: crate::export::ExportPreset,
     /// Bucket-fill tolerance: the maximum normalized 0..1 RGBA distance a
@@ -2101,6 +2104,7 @@ impl PixForgeApp {
             layer_thumbs: thumbs::LayerThumbs::default(),
             uv: uvfix::UvState::default(),
             decals: decals::DecalState::default(),
+            dialogs: dialogs::Dialogs::default(),
             fill_tolerance: 0.1,
             show_tool_strip: true,
             theme_pref: ThemePref::default(),
@@ -2209,6 +2213,7 @@ impl PixForgeApp {
         }
 
         install_fonts(&cc.egui_ctx);
+        core.dialogs.set_context(&cc.egui_ctx);
         apply_theme(&cc.egui_ctx, core.theme_pref);
 
         Self {
@@ -2660,6 +2665,7 @@ impl eframe::App for PixForgeApp {
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        self.poll_dialogs();
         if !self.perf.enabled() {
             return self.frame_ui(ui, frame);
         }
@@ -2888,22 +2894,22 @@ impl PixForgeApp {
 
     /// Open a model via a native file dialog (used by File menu + shortcut).
     fn prompt_open_model(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("3D models", &["gltf", "glb"])
-            .pick_file()
-        {
-            self.open_model(&path.to_string_lossy());
-        }
+        dialogs::ask(
+            &mut self.core,
+            rfd::AsyncFileDialog::new().add_filter("3D models", &["gltf", "glb"]),
+            dialogs::Ask::Open,
+            dialogs::Then::OpenModel,
+        );
     }
 
     /// Open a saved project via a native file dialog.
     fn prompt_open_project(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("PixForge project", &["pixforge"])
-            .pick_file()
-        {
-            let _ = self.open_project(&path.to_string_lossy());
-        }
+        dialogs::ask(
+            &mut self.core,
+            rfd::AsyncFileDialog::new().add_filter("PixForge project", &["pixforge"]),
+            dialogs::Ask::Open,
+            dialogs::Then::OpenProject,
+        );
     }
 
     /// Save the project (Save-As semantics via a native dialog).
@@ -2929,32 +2935,37 @@ impl PixForgeApp {
                 format!("{}.pixforge", sanitize_file_name(stem))
             })
             .unwrap_or_else(|| "untitled.pixforge".to_string());
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("PixForge project", &["pixforge"])
-            .set_file_name(&suggested)
-            .save_file()
-        {
-            self.save_project(&path.to_string_lossy());
-        }
+        dialogs::ask(
+            &mut self.core,
+            rfd::AsyncFileDialog::new()
+                .add_filter("PixForge project", &["pixforge"])
+                .set_file_name(&suggested),
+            dialogs::Ask::Save,
+            dialogs::Then::SaveProjectAs,
+        );
     }
 
     /// Load an environment map via a native file dialog.
     fn prompt_open_environment(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter(
+        dialogs::ask(
+            &mut self.core,
+            rfd::AsyncFileDialog::new().add_filter(
                 "Environment maps",
                 &["hdr", "png", "jpg", "jpeg", "bmp", "webp"],
-            )
-            .pick_file()
-        {
-            match crate::io::load_environment(&path.to_string_lossy()) {
-                Ok(env) => {
-                    self.core.renderer.set_environment(Some(env));
-                    self.core.env_path = Some(path.to_string_lossy().to_string());
-                    self.core.status = format!("Loaded environment from {}", path.display());
-                }
-                Err(e) => self.core.status = format!("Environment load failed: {e}"),
+            ),
+            dialogs::Ask::Open,
+            dialogs::Then::OpenEnvironment,
+        );
+    }
+
+    fn finish_open_environment(&mut self, path: &std::path::Path) {
+        match crate::io::load_environment(&path.to_string_lossy()) {
+            Ok(env) => {
+                self.core.renderer.set_environment(Some(env));
+                self.core.env_path = Some(path.to_string_lossy().to_string());
+                self.core.status = format!("Loaded environment from {}", path.display());
             }
+            Err(e) => self.core.status = format!("Environment load failed: {e}"),
         }
     }
 
@@ -5542,31 +5553,35 @@ fn draw_brush_menu(ui: &mut Ui, core: &mut Core) {
 }
 
 /// File-picker button "Load brush PNG…": promotes the brush to a sprite stamp
-/// and loads the chosen image. Returns `true` when a sprite was actually loaded
-/// (callers close their floating menu on success). Shared by the RMB brush menu
-/// and the Brushes panel, so both accept image brushes the same way.
+/// and loads the chosen image once it closes. Returns `true` when the dialog
+/// was opened (callers close their floating menu). Shared by the RMB brush
+/// menu and the Brushes panel, so both accept image brushes the same way.
 fn load_brush_png_button(ui: &mut Ui, core: &mut Core) -> bool {
-    let mut loaded = false;
+    let mut asked = false;
     ui.horizontal(|ui| {
         if ui.button("Load brush PNG…").clicked() {
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("PNG", &["png"])
-                .pick_file()
-            {
-                let path_str = path.to_string_lossy().into_owned();
-                match crate::io::brush_sprite(&path_str) {
-                    Ok(sprite) => {
-                        core.brush.kind = crate::brush::FootprintKind::Sprite;
-                        core.brush.sprite = Some(sprite);
-                        core.status = format!("Loaded brush sprite: {path_str}");
-                        loaded = true;
-                    }
-                    Err(e) => core.status = format!("Brush load failed: {e}"),
-                }
-            }
+            dialogs::ask(
+                core,
+                rfd::AsyncFileDialog::new().add_filter("PNG", &["png"]),
+                dialogs::Ask::Open,
+                dialogs::Then::BrushSprite,
+            );
+            asked = true;
         }
     });
-    loaded
+    asked
+}
+
+/// Makes the PNG at `path` the brush tip.
+fn load_brush_sprite(core: &mut Core, path: &str) {
+    match crate::io::brush_sprite(path) {
+        Ok(sprite) => {
+            core.brush.kind = crate::brush::FootprintKind::Sprite;
+            core.brush.sprite = Some(sprite);
+            core.status = format!("Loaded brush sprite: {path}");
+        }
+        Err(e) => core.status = format!("Brush load failed: {e}"),
+    }
 }
 
 /// Draws the pipette icon (lucide, ISC) at the cursor as the Pick-mode
