@@ -512,6 +512,11 @@ description, especially for anything involving painting or export.
 
 Security problems should not go in the tracker — see [SECURITY.md](SECURITY.md).
 
+## How this was made
+
+This project was made entirely with AI. I came up with the idea and directed it;
+the code was written by AI tools, not by hand. I made it out of boredom, for fun.
+
 ## License
 
 GPL-3.0 — see [LICENSE](LICENSE).
